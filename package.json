@@ -1,17 +1,23 @@
 {
-  "name": "voting-game",
-  "version": "1.0.0",
-  "description": "Realtime voting app with Firebase",
+  "name": "ddf5",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Echtzeit-Quizshow mit Leben, Abstimmungen und Gamemaster",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "express": "^4.18.2",
-    "socket.io": "^4.7.2",
-    "firebase-admin": "^11.11.0"
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test"
   },
   "engines": {
-    "node": ">=16.0.0"
+    "node": ">=22"
+  },
+  "dependencies": {
+    "express": "^4.22.3",
+    "firebase-admin": "^14.7.0",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }
