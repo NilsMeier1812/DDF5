@@ -1,4 +1,4 @@
-# Der Dümmste fliegt (DDF5)
+# Der Dümmste fliegt, Staffel 6
 
 Echtzeit-Quizshow mit Leben, Abstimmungen und Gamemaster.
 

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#080c26">
-    <title>Gamemaster – Der Dümmste fliegt</title>
+    <meta name="theme-color" content="#1f6dad">
+    <title>Gamemaster – Der Dümmste fliegt, Staffel 6</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/fonts/big-shoulders-display.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/css/style.css">
@@ -23,18 +23,16 @@
     </main>
 
     <div id="game" class="gm-page" hidden>
-        <aside class="gm-side">
-            <div class="stack">
-                <img class="logo" src="/logo.webp" width="760" height="624" alt="Der Dümmste fliegt">
-                <button id="copy-link" type="button" class="btn">Einladungslink kopieren</button>
-            </div>
+        <aside class="side gm-side">
+            <img class="logo" src="/logo.webp" width="760" height="624" alt="Der Dümmste fliegt">
+            <button id="copy-link" type="button" class="btn">Einladungslink kopieren</button>
             <section id="pending-section" class="stack" hidden>
                 <h2>Warten auf ihren Code</h2>
-                <ul id="pending" class="gm-players"></ul>
+                <ul id="pending" class="people"></ul>
             </section>
             <section class="stack">
                 <h2>Kandidaten</h2>
-                <ul id="players" class="gm-players"></ul>
+                <ul id="players" class="people"></ul>
             </section>
             <div class="gm-foot">
                 <button id="add-player" type="button" class="btn">Kandidat hinzufügen</button>
@@ -43,10 +41,11 @@
         </aside>
         <main class="gm-main">
             <div class="gm-bar">
-                <h1 id="round-no"></h1>
+                <div class="row"><h1 id="round-no"></h1><button id="finish-round" type="button" class="btn">Runde beenden</button></div>
                 <div id="controls" class="row"></div>
             </div>
-            <section class="gm-live">
+            <button id="create" type="button" class="create-tile">+ Erstellen</button>
+            <section id="live" class="gm-live">
                 <p id="meta" class="muted"></p>
                 <h2 id="question" class="question long"></h2>
                 <img id="image" class="q-image" alt="Bild zur Frage" hidden>
@@ -68,30 +67,17 @@
         </main>
     </div>
 
-    <dialog id="composer" aria-labelledby="composer-title">
-        <form id="composer-form" novalidate>
-            <h2 id="composer-title">Was kommt als Nächstes?</h2>
-            <div class="field">
-                <label for="q-type">Art der Frage</label>
-                <select id="q-type">
-                    <optgroup label="Fragen">
-                        <option value="TEXT">Textantwort</option>
-                        <option value="SEQUENCE">Reihenfolge</option>
-                        <option value="LIST">Aufzählen</option>
-                        <option value="ESTIMATE">Schätzen</option>
-                        <option value="MC">Multiple Choice</option>
-                        <option value="MATCHING">Zuordnen</option>
-                    </optgroup>
-                    <optgroup label="Anzeigen">
-                        <option value="INFO">Info oder Regeln</option>
-                        <option value="VIDEO_STREAM">YouTube-Video</option>
-                        <option value="OFFLINE_RESULTS">Externe Ergebnisse eintragen</option>
-                    </optgroup>
-                    <optgroup label="Entscheiden">
-                        <option value="PLAYER_VOTE">Abstimmung: Wer verliert ein Leben?</option>
-                    </optgroup>
-                </select>
+    <dialog id="composer" aria-label="Erstellen">
+        <div id="picker" class="picker">
+            <h2 id="picker-title"></h2>
+            <div id="picker-tiles" class="tiles"></div>
+            <div class="actions">
+                <button type="button" id="picker-back" class="btn">Zurück</button>
+                <button type="button" id="picker-cancel" class="btn">Abbrechen</button>
             </div>
+        </div>
+        <form id="composer-form" novalidate hidden>
+            <h2 id="composer-title"></h2>
             <div class="field">
                 <label for="q-text">Text</label>
                 <textarea id="q-text" maxlength="500" rows="2"></textarea>
@@ -111,11 +97,12 @@
                 </div>
             </details>
             <details id="q-targets">
-                <summary>Nur für bestimmte Kandidaten (Stechen)</summary>
-                <div class="stack"><p class="muted">Ohne Auswahl gilt es für alle.</p><div id="target-list" class="chips"></div></div>
+                <summary>Stechen</summary>
+                <div class="stack"><p id="target-hint" class="muted"></p><div id="target-list" class="chips"></div></div>
             </details>
             <p id="composer-error" class="error" role="alert"></p>
             <div class="actions">
+                <button type="button" id="composer-back" class="btn">Zurück</button>
                 <button type="button" id="composer-cancel" class="btn">Abbrechen</button>
                 <button class="btn primary" id="composer-start">Starten</button>
             </div>

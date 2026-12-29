@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#080c26">
-    <title>Mitspielen – Der Dümmste fliegt</title>
+    <meta name="theme-color" content="#1f6dad">
+    <title>Mitspielen – Der Dümmste fliegt, Staffel 6</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/fonts/big-shoulders-display.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/css/style.css">
@@ -25,12 +25,13 @@
     </main>
 
     <div id="game" class="player-page" hidden>
-        <header class="topbar">
+        <aside class="side">
             <img class="logo" src="/logo.webp" width="760" height="624" alt="Der Dümmste fliegt">
-            <span id="round-no" class="round-no"></span>
-            <span class="right"><span id="timer" class="timer" role="timer" aria-label="Zeit" hidden></span><span id="my-lives"></span></span>
-        </header>
+            <h2>Kandidaten</h2>
+            <ul id="players" class="people"></ul>
+        </aside>
         <main class="show">
+            <header class="show-head"><span id="round-no" class="round-no"></span><span id="timer" class="timer" role="timer" aria-label="Zeit" hidden></span></header>
             <div id="question-area" class="stack"></div>
             <div id="audio-bar" class="audio-bar" hidden>
                 <span id="audio-status" role="status"></span>
@@ -40,7 +41,6 @@
             <div id="answer-area" class="stack"></div>
             <p id="sent" class="sent" role="status"></p>
         </main>
-        <ul id="podiums" class="podiums" aria-label="Kandidaten"></ul>
     </div>
     <audio id="audio" preload="auto"></audio>
     <script src="/socket.io/socket.io.js"></script>

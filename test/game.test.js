@@ -120,13 +120,11 @@ test('Gesperrte Eingabe nimmt keine Antworten an', () => {
     assert.deepEqual(game.players.get('Anna').answer, ['a', 'b']);
 });
 
-test('Info und Video: keine Antworten, kein Archiv, Zielgruppe bleibt unter sich', () => {
+test('Info und Video: keine Antworten, kein Archiv', () => {
     const game = gameWith('Anna', 'Ben');
-    start(game, 'INFO', { question: 'Nur für Anna', targetPlayers: ['Anna'] });
+    start(game, 'INFO', { question: 'Regeln' });
     assert.throws(() => game.reveal());
     assert.throws(() => game.submitAnswer('Anna', 'x'));
-    assert.equal(game.viewFor('Anna', game.publicView()).round.question, 'Nur für Anna');
-    assert.ok(!JSON.stringify(game.viewFor('Ben', game.publicView())).includes('Nur für Anna'));
     assert.throws(() => start(game, 'VIDEO_STREAM', { video: 'https://example.com' }));
     start(game, 'VIDEO_STREAM', { video: 'https://youtu.be/dQw4w9WgXcQ?t=4' });
     assert.equal(game.finishRound(), null);
@@ -141,10 +139,18 @@ test('YouTube-Links', () => {
 
 test('Stechen: nur die Zielgruppe antwortet, auch wenn jemand daraus entfernt wird', () => {
     const game = gameWith('Anna', 'Ben');
-    start(game, 'TEXT', { targetPlayers: ['Ben'] });
-    assert.throws(() => game.submitAnswer('Anna', 'hallo'));
+    start(game, 'ESTIMATE', { min: 0, max: 9, targetPlayers: ['Ben'] });
+    assert.throws(() => game.submitAnswer('Anna', 5));
     game.removePlayer('Ben');
-    assert.throws(() => game.submitAnswer('Anna', 'hallo'));
+    assert.throws(() => game.submitAnswer('Anna', 5));
+});
+
+test('Stechen gibt es nur bei Schätzen und Abstimmung', () => {
+    const game = gameWith('Anna', 'Ben');
+    start(game, 'TEXT', { targetPlayers: ['Ben'] });
+    assert.ok(game.canAnswer('Anna'));
+    start(game, 'PLAYER_VOTE', { targetPlayers: ['Ben'] });
+    assert.ok(!game.canAnswer('Anna'));
 });
 
 test('Eine fehlerhafte Frage lässt die laufende unberührt', () => {
