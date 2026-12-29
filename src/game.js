@@ -17,7 +17,10 @@ const LIMITS = { name: 24, question: 500, option: 200, answer: 500, solution: 10
 const ANSWER_TYPES = ['TEXT', 'LIST', 'MC', 'SEQUENCE', 'ESTIMATE', 'MATCHING', 'PLAYER_VOTE'];
 /** Nur zum Anzeigen: keine Antworten, keine Auflösung, kein Archiv. */
 const PASSIVE_TYPES = ['INFO', 'VIDEO_STREAM'];
-/** Fragetypen, die nur an ausgewählte Kandidaten gehen können. */
+/**
+ * Stechen über targetPlayers: Beim Schätzen antworten nur die Ausgewählten,
+ * beim Voting stimmen alle ab, aber nur die Ausgewählten sind wählbar.
+ */
 const TIEBREAK_TYPES = ['ESTIMATE', 'PLAYER_VOTE'];
 const TYPES = [...ANSWER_TYPES, ...PASSIVE_TYPES, 'OFFLINE_RESULTS'];
 
@@ -227,7 +230,7 @@ class Game {
     // --- Fragen ------------------------------------------------------------
 
     isTargeted(name) {
-        return !this.round.targetPlayers.length || this.round.targetPlayers.includes(name);
+        return this.round.type === 'PLAYER_VOTE' || !this.round.targetPlayers.length || this.round.targetPlayers.includes(name);
     }
 
     canAnswer(name) {
@@ -256,7 +259,10 @@ class Game {
 
         const known = (list) => (Array.isArray(list) ? list : [])
             .filter((n) => this.players.get(n)?.isVerified);
-        if (TIEBREAK_TYPES.includes(type)) round.targetPlayers = [...new Set(known(input.targetPlayers))];
+        if (TIEBREAK_TYPES.includes(type)) {
+            round.targetPlayers = [...new Set(known(input.targetPlayers))].filter((n) => this.players.get(n).lives > 0);
+            if (round.targetPlayers.length === 1) throw new GameError('Wähle für das Stechen mindestens zwei Kandidaten aus.');
+        }
 
         if (type === 'MC' || type === 'SEQUENCE') {
             const options = (Array.isArray(input.options) ? input.options : [])
@@ -315,6 +321,7 @@ class Game {
 
         if (!round.question) {
             if (type === 'ESTIMATE') round.question = `Schätze zwischen ${round.min} und ${round.max}:`;
+            else if (type === 'PLAYER_VOTE' && round.targetPlayers.length) round.question = 'Stechen: Wer verliert ein Leben?';
             else if (type === 'LIST') round.question = `Nenne ${round.answerCount} Dinge:`;
             else if (DEFAULT_QUESTIONS[type]) round.question = DEFAULT_QUESTIONS[type];
             else throw new GameError('Gib einen Text ein.');
@@ -373,6 +380,9 @@ class Game {
                 const target = this.players.get(answer);
                 if (answer === name) throw new GameError('Du kannst nicht für dich selbst stimmen.');
                 if (!target || !target.isVerified || target.lives <= 0) throw invalid;
+                if (round.targetPlayers.length && !round.targetPlayers.includes(answer)) {
+                    throw new GameError('Dieser Kandidat steht nicht im Stechen.');
+                }
                 return answer;
             }
             default:

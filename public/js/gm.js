@@ -70,7 +70,7 @@ function render() {
     $('round-no').textContent = `Runde ${state.roundNumber}`;
     $('meta').textContent = waiting ? '' : [
         TYPE_LABELS[round.type],
-        round.targetPlayers.length ? `nur für ${round.targetPlayers.join(', ')}` : '',
+        round.targetPlayers.length ? `Stechen zwischen ${round.targetPlayers.join(' und ')}` : '',
         round.powerVoter.length ? `doppelte Stimme: ${round.powerVoter.join(', ')}` : '',
     ].filter(Boolean).join(', ');
     $('question').textContent = round.question;
@@ -343,8 +343,8 @@ const formats = {
     OFFLINE_RESULTS: ['Ergebnisse eintragen', 'Punkte aus einem Spiel außerhalb der Seite'],
 };
 const targetHints = {
-    ESTIMATE: 'Nur die ausgewählten Kandidaten schätzen. Ohne Auswahl schätzen alle.',
-    PLAYER_VOTE: 'Nur die ausgewählten Kandidaten stimmen ab. Ohne Auswahl stimmen alle ab.',
+    ESTIMATE: 'Wähle zwei Kandidaten, die gegeneinander schätzen. Ohne Auswahl schätzen alle.',
+    PLAYER_VOTE: 'Wähle die beiden Kandidaten, zwischen denen alle entscheiden. Ohne Auswahl sind alle wählbar.',
 };
 let composeType = null;
 
