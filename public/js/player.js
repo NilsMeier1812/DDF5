@@ -177,8 +177,9 @@ const inputs = {
         ];
     },
 
-    PLAYER_VOTE({ players, history, you }) {
-        const candidates = players.filter((p) => p.lives > 0 && p.name !== you.name);
+    PLAYER_VOTE({ round, players, history, you }) {
+        const candidates = players.filter((p) => p.lives > 0 && p.name !== you.name
+            && (!round.targetPlayers.length || round.targetPlayers.includes(p.name)));
         if (!candidates.length) return h('p', { class: 'notice' }, 'Es gibt gerade niemanden, für den du stimmen kannst.');
         return h('ul', { class: 'votes' }, candidates.map(({ name }) => h('li', { class: 'vote', 'data-vote': name },
             h('div', { class: 'vote-head' }, h('h3', {}, name),
@@ -244,7 +245,8 @@ function render() {
     }
 
     const answered = view === 'answer' && you.hasAnswered;
-    const eligible = players.filter((p) => p.lives > 0 && (!round.targetPlayers.length || round.targetPlayers.includes(p.name)));
+    const eligible = players.filter((p) => p.lives > 0
+        && (round.type === 'PLAYER_VOTE' || !round.targetPlayers.length || round.targetPlayers.includes(p.name)));
     const progress = `${eligible.filter((p) => p.hasAnswered).length} von ${eligible.length} haben abgegeben.`;
     $('sent').textContent = view !== 'answer' ? '' : answered ? `Deine Antwort ist da, du kannst sie noch ändern. ${progress}` : progress;
     for (const button of document.querySelectorAll('[data-choice]')) {

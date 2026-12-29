@@ -138,10 +138,13 @@ test('YouTube-Links', () => {
 });
 
 test('Stechen: nur die Zielgruppe antwortet, auch wenn jemand daraus entfernt wird', () => {
-    const game = gameWith('Anna', 'Ben');
-    start(game, 'ESTIMATE', { min: 0, max: 9, targetPlayers: ['Ben'] });
+    const game = gameWith('Anna', 'Ben', 'Cem');
+    assert.throws(() => start(game, 'ESTIMATE', { min: 0, max: 9, targetPlayers: ['Ben'] }));
+    start(game, 'ESTIMATE', { min: 0, max: 9, targetPlayers: ['Ben', 'Cem'] });
+    game.submitAnswer('Cem', 3);
     assert.throws(() => game.submitAnswer('Anna', 5));
     game.removePlayer('Ben');
+    game.removePlayer('Cem');
     assert.throws(() => game.submitAnswer('Anna', 5));
 });
 
@@ -149,8 +152,20 @@ test('Stechen gibt es nur bei Schätzen und Abstimmung', () => {
     const game = gameWith('Anna', 'Ben');
     start(game, 'TEXT', { targetPlayers: ['Ben'] });
     assert.ok(game.canAnswer('Anna'));
-    start(game, 'PLAYER_VOTE', { targetPlayers: ['Ben'] });
-    assert.ok(!game.canAnswer('Anna'));
+});
+
+test('Stechen im Voting: alle Lebenden wählen zwischen den Ausgewählten', () => {
+    const game = gameWith('Anna', 'Ben', 'Cem', 'Dora');
+    game.changeLives('Dora', -3);
+    assert.throws(() => start(game, 'PLAYER_VOTE', { targetPlayers: ['Ben', 'Dora'] }));
+    start(game, 'PLAYER_VOTE', { targetPlayers: ['Ben', 'Cem'] });
+    assert.throws(() => game.submitAnswer('Ben', 'Anna'));
+    assert.throws(() => game.submitAnswer('Dora', 'Ben'));
+    game.submitAnswer('Anna', 'Ben');
+    game.submitAnswer('Ben', 'Cem');
+    game.submitAnswer('Cem', 'Ben');
+    game.reveal();
+    assert.deepEqual(game.tally(), [{ name: 'Ben', votes: 2 }, { name: 'Cem', votes: 1 }]);
 });
 
 test('Eine fehlerhafte Frage lässt die laufende unberührt', () => {
