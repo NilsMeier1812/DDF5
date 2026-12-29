@@ -37,11 +37,19 @@ const DEFAULT_ROUND = {
     type: 'WAITING', question: '', 
     options: [], pairs: [], shuffledRight: [], targetPlayers: [], 
     min: 0, max: 100, 
+    answerCount: 1, 
     revealed: false, answeringOpen: false, 
+    isInputBlocked: false, // NEU: Status für Eingabesperre
     correctAnswer: null,
     audioData: null, 
     imageData: null,
-    powerVoter: []
+    imageRevealed: false, 
+    textRevealed: true, 
+    videoData: null,
+    powerVoter: [],
+    revealedAnswers: [], // Liste der Namen, die einzeln aufgedeckt wurden
+    startTime: null, 
+    endTime: null    
 };
 let currentRound = { ...DEFAULT_ROUND };
 let sessionHistory = [];
@@ -102,7 +110,12 @@ async function loadGameData() {
                 ...loadedRound, 
                 audioData: null, 
                 imageData: null,
-                powerVoter: loadedRound.powerVoter || []
+                videoData: loadedRound.videoData || null,
+                powerVoter: loadedRound.powerVoter || [],
+                imageRevealed: loadedRound.imageRevealed || false,
+                textRevealed: loadedRound.textRevealed !== undefined ? loadedRound.textRevealed : true,
+                isInputBlocked: loadedRound.isInputBlocked || false,
+                revealedAnswers: loadedRound.revealedAnswers || []
             };
             
             sessionHistory = data.sessionHistory || [];
@@ -122,7 +135,7 @@ function saveGame() {
     const roundToSave = { ...currentRound };
     delete roundToSave.audioData; 
     delete roundToSave.imageData; 
-
+    
     getGameDoc().set({
         gameId: currentGameId,
         players, 
@@ -151,7 +164,16 @@ io.on('connection', (socket) => {
             const publicPlayers = {};
             for (const [name, data] of Object.entries(players)) {
                 if (!data.isVerified) continue;
-                const answerVisible = currentRound.revealed ? data.answer : null;
+                
+                let answerVisible = null;
+                const isGloballyRevealed = currentRound.revealed;
+                // Prüfen, ob dieser spezifische Spieler aufgedeckt wurde
+                const isIndividuallyRevealed = currentRound.revealedAnswers && currentRound.revealedAnswers.includes(name);
+
+                if (isGloballyRevealed || isIndividuallyRevealed) {
+                    answerVisible = data.answer;
+                }
+
                 publicPlayers[name] = { 
                     lives: data.lives, 
                     hasAnswered: data.hasAnswered,
@@ -187,7 +209,6 @@ io.on('connection', (socket) => {
             const games = [];
             snapshot.forEach(doc => {
                 const d = doc.data();
-                // Safe date conversion
                 let dateVal = new Date();
                 if (d.lastUpdated && typeof d.lastUpdated.toDate === 'function') {
                     dateVal = d.lastUpdated.toDate();
@@ -202,25 +223,17 @@ io.on('connection', (socket) => {
             socket.emit('receive_gamelist', games);
         } catch (e) {
             console.error("Fehler bei Gamelist:", e);
-            socket.emit('receive_gamelist', []); // Leeres Array bei Fehler
+            socket.emit('receive_gamelist', []); 
         }
     });
 
     socket.on('request_game_details', async (gameId) => {
         try {
-            console.log(`Lade Details für ${gameId}...`);
             const docRef = db.collection('games').doc(gameId);
             const doc = await docRef.get();
-            
-            if (!doc.exists) {
-                console.log("Spiel nicht gefunden.");
-                socket.emit('error_details', "Spiel nicht gefunden.");
-                return;
-            }
+            if (!doc.exists) { socket.emit('error_details', "Spiel nicht gefunden."); return; }
 
             const gameData = doc.data();
-            
-            // WICHTIG: Timestamp für Client konvertieren, sonst Crash!
             if(gameData.lastUpdated && typeof gameData.lastUpdated.toDate === 'function') {
                 gameData.lastUpdated = gameData.lastUpdated.toDate(); 
             }
@@ -229,16 +242,12 @@ io.on('connection', (socket) => {
             const rounds = [];
             roundsSnap.forEach(r => rounds.push(r.data()));
 
-            socket.emit('receive_game_details', {
-                meta: gameData,
-                rounds: rounds
-            });
+            socket.emit('receive_game_details', { meta: gameData, rounds: rounds });
         } catch (e) {
             console.error("Fehler bei Game Details:", e);
             socket.emit('error_details', "Fehler beim Laden der Daten.");
         }
     });
-
 
     // --- GM COMMANDS ---
     socket.on('gm_login', (pw) => {
@@ -259,6 +268,37 @@ io.on('connection', (socket) => {
 
     socket.on('gm_audio_sync', (data) => {
         io.emit('audio_sync_command', data);
+    });
+    
+    socket.on('gm_toggle_image', (shouldShow) => {
+        currentRound.imageRevealed = !!shouldShow;
+        saveGame();
+        broadcastState();
+    });
+
+    socket.on('gm_toggle_text', (shouldShow) => {
+        currentRound.textRevealed = !!shouldShow;
+        saveGame();
+        broadcastState();
+    });
+
+    socket.on('gm_toggle_input_block', (isBlocked) => {
+        currentRound.isInputBlocked = isBlocked;
+        saveGame();
+        broadcastState();
+    });
+
+    // --- EINZELNES AUFDECKEN ---
+    socket.on('gm_reveal_single', (playerName) => {
+        // Sicherstellen, dass Array existiert
+        if (!currentRound.revealedAnswers) currentRound.revealedAnswers = [];
+        
+        // Nur hinzufügen, wenn noch nicht drin
+        if (!currentRound.revealedAnswers.includes(playerName)) {
+            currentRound.revealedAnswers.push(playerName); // Name ans Ende (neuestes Element)
+            saveGame();
+            broadcastState();
+        }
     });
 
     socket.on('gm_set_bulk_answers', (answersMap) => {
@@ -318,6 +358,11 @@ io.on('connection', (socket) => {
             shuffledRight = shuffleArray(rightSide);
         }
 
+        let shouldOpen = true;
+        if (data.type === 'INFO' || data.type === 'VIDEO_STREAM' || data.type === 'OFFLINE_RESULTS') {
+            shouldOpen = false;
+        }
+
         currentRound = {
             type: data.type,
             question: data.question,
@@ -327,12 +372,20 @@ io.on('connection', (socket) => {
             targetPlayers: data.targetPlayers || [], 
             min: data.min !== undefined ? Number(data.min) : 0,
             max: data.max !== undefined ? Number(data.max) : 100,
+            answerCount: data.answerCount !== undefined ? Number(data.answerCount) : 1,
             correctAnswer: correctAnswer, 
             audioData: data.audioData || null, 
             imageData: data.imageData || null,
+            imageRevealed: false, 
+            textRevealed: true, 
+            videoData: data.videoData || null,
             powerVoter: data.powerVoter || [],
+            revealedAnswers: [], // Reset für neue Runde
             revealed: false,
-            answeringOpen: true 
+            answeringOpen: shouldOpen,
+            isInputBlocked: false, 
+            startTime: Date.now(), 
+            endTime: null
         };
         
         for (let p in players) {
@@ -345,7 +398,7 @@ io.on('connection', (socket) => {
     });
 
     function archiveCurrentQuestion() {
-        if (currentRound.type !== 'WAITING') {
+        if (currentRound.type !== 'WAITING' && currentRound.type !== 'INFO') { 
             const roundAnswers = {};
             for(const [name, p] of Object.entries(players)) {
                 if (p.hasAnswered && p.answer) roundAnswers[name] = p.answer;
@@ -359,8 +412,29 @@ io.on('connection', (socket) => {
         }
     }
 
-    socket.on('gm_close_answering', () => { currentRound.answeringOpen = false; saveGame(); broadcastState(); });
-    socket.on('gm_reveal', () => { currentRound.revealed = true; currentRound.answeringOpen = false; saveGame(); broadcastState(); });
+    socket.on('gm_close_answering', () => { 
+        currentRound.answeringOpen = false;
+        currentRound.endTime = Date.now(); 
+        saveGame(); 
+        broadcastState(); 
+    });
+
+    socket.on('gm_open_answering', () => { 
+        currentRound.answeringOpen = true; 
+        currentRound.revealed = false; 
+        currentRound.endTime = null;
+        saveGame(); 
+        broadcastState(); 
+    });
+    
+    socket.on('gm_reveal', () => { 
+        currentRound.revealed = true; 
+        currentRound.answeringOpen = false;
+        if(!currentRound.endTime) currentRound.endTime = Date.now();
+        saveGame(); 
+        broadcastState(); 
+    });
+    
     socket.on('gm_modify_lives', (data) => { 
         if (players[data.user]) { 
             let newLives = players[data.user].lives + data.amount;
@@ -415,7 +489,8 @@ io.on('connection', (socket) => {
         if (!p || !p.isVerified) return;
         if (p.lives <= 0) return;
         if (currentRound.targetPlayers?.length > 0 && !currentRound.targetPlayers.includes(data.user)) return;
-        if (currentRound.answeringOpen) {
+        
+        if (currentRound.answeringOpen && !currentRound.isInputBlocked) {
             p.answer = data.answer;
             p.hasAnswered = true;
             saveGame();
