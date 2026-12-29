@@ -1,0 +1,195 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Game, youtubeId } = require('../src/game');
+
+function gameWith(...names) {
+    const game = new Game('game_test');
+    for (const n of names) game.verify(n, game.players.get(game.createPlayer(n)).code);
+    return game;
+}
+const start = (game, type, extra = {}) => game.startQuestion({ type, question: 'F?', ...extra });
+
+test('Lösung und Antworten bleiben bis zur Auflösung geheim', () => {
+    const game = gameWith('Anna', 'Ben');
+    start(game, 'MATCHING', { pairs: [{ left: 'A', right: '1' }, { left: 'B', right: '2' }] });
+    game.submitAnswer('Anna', { A: '1', B: '2' });
+    const before = game.publicView();
+    assert.equal(before.round.correctAnswer, null);
+    assert.equal(before.round.pairs, undefined);
+    assert.equal(before.players[0].answer, null);
+    assert.ok(!JSON.stringify(before).includes(game.players.get('Anna').code));
+    game.reveal();
+    assert.deepEqual(game.publicView().round.correctAnswer, { A: '1', B: '2' });
+    assert.deepEqual(game.publicView().players[0].answer, { A: '1', B: '2' });
+});
+
+test('Die Antwort 0 wird gezählt und archiviert', () => {
+    const game = gameWith('Anna');
+    start(game, 'ESTIMATE', { min: '0', max: '10', correctAnswer: '0' });
+    game.submitAnswer('Anna', 0);
+    const record = game.finishRound();
+    assert.equal(record.questions[0].answers.Anna, 0);
+    assert.equal(record.questions[0].correctAnswer, 0);
+});
+
+test('Schätzungen: Komma erlaubt, Bereich wird geprüft', () => {
+    const game = gameWith('Anna');
+    assert.throws(() => start(game, 'ESTIMATE', { min: 5, max: 1 }));
+    assert.throws(() => start(game, 'ESTIMATE', { min: '', max: 1 }));
+    assert.throws(() => start(game, 'ESTIMATE', { min: 0, max: 5, correctAnswer: 9 }));
+    start(game, 'ESTIMATE', { min: 0, max: 5, correctAnswer: '3,5' });
+    assert.equal(game.round.correctAnswer, 3.5);
+    assert.throws(() => game.submitAnswer('Anna', 6));
+});
+
+test('Ungültige Antworten werden abgelehnt', () => {
+    const game = gameWith('Anna', 'Ben');
+    start(game, 'MC', { options: ['x', 'y'], correctAnswer: 'x' });
+    assert.throws(() => game.submitAnswer('Anna', 'z'));
+    start(game, 'SEQUENCE', { options: ['x', 'y'] });
+    assert.throws(() => game.submitAnswer('Anna', ['x', 'x']));
+    start(game, 'PLAYER_VOTE');
+    assert.throws(() => game.submitAnswer('Anna', 'Anna'));
+    game.changeLives('Ben', -5);
+    assert.throws(() => game.submitAnswer('Anna', 'Ben'));
+    assert.throws(() => game.submitAnswer('Ben', 'Anna'));
+});
+
+test('Doppelte Stimmen zählen doppelt', () => {
+    const game = gameWith('Anna', 'Ben', 'Cem');
+    start(game, 'PLAYER_VOTE', { powerVoter: ['Anna'] });
+    game.submitAnswer('Anna', 'Ben');
+    game.submitAnswer('Ben', 'Cem');
+    game.reveal();
+    assert.deepEqual(game.publicView().round.tally, [{ name: 'Ben', votes: 2 }, { name: 'Cem', votes: 1 }]);
+});
+
+test('Einzelnes Aufdecken zeigt nur diese Antwort und keine Lösung', () => {
+    const game = gameWith('Anna', 'Ben');
+    start(game, 'TEXT', { correctAnswer: 'geheim' });
+    game.submitAnswer('Anna', 'a');
+    game.submitAnswer('Ben', 'b');
+    assert.throws(() => game.revealSingle('Anna'));
+    game.setOpen(false);
+    game.revealSingle('Anna');
+    const view = game.publicView();
+    assert.deepEqual(view.players.map((p) => p.answer), ['a', null]);
+    assert.equal(view.round.correctAnswer, null);
+    game.setOpen(true);
+    assert.deepEqual(game.publicView().players.map((p) => p.answer), [null, null]);
+});
+
+test('Abstimmung: Spieler sehen nur die Auszählung', () => {
+    const game = gameWith('Anna', 'Ben', 'Cem');
+    start(game, 'PLAYER_VOTE');
+    game.submitAnswer('Anna', 'Ben');
+    game.submitAnswer('Cem', 'Ben');
+    game.setOpen(false);
+    game.revealSingle('Anna');
+    assert.deepEqual(game.publicView().round.tally, [{ name: 'Ben', votes: 1 }]);
+    game.reveal();
+    assert.ok(game.publicView().players.every((p) => p.answer === null));
+    assert.equal(game.gmView().players[0].answer, 'Ben');
+    start(game, 'TEXT');
+    assert.equal(game.publicView().history.length, 0);
+    assert.equal(game.gmView().history.length, 1);
+});
+
+test('Bild und Text bleiben verborgen, bis sie gezeigt werden', () => {
+    const game = gameWith('Anna');
+    start(game, 'TEXT', { image: '/media/abc' });
+    game.setDisplay({ text: false });
+    assert.equal(game.publicView().round.image, null);
+    assert.equal(game.publicView().round.hasHiddenImage, true);
+    assert.equal(game.publicView().round.question, null);
+    game.setDisplay({ image: true, text: true });
+    assert.equal(game.publicView().round.image, '/media/abc');
+    assert.equal(game.publicView().round.question, 'F?');
+});
+
+test('Gesperrte Eingabe nimmt keine Antworten an', () => {
+    const game = gameWith('Anna');
+    start(game, 'LIST', { answerCount: '3' });
+    game.setDisplay({ blocked: true });
+    assert.throws(() => game.submitAnswer('Anna', ['a']));
+    game.setDisplay({ blocked: false });
+    assert.throws(() => game.submitAnswer('Anna', ['', ' ']));
+    game.submitAnswer('Anna', ['a', '', 'b', 'zu viel']);
+    assert.deepEqual(game.players.get('Anna').answer, ['a', 'b']);
+});
+
+test('Info und Video: keine Antworten, kein Archiv, Zielgruppe bleibt unter sich', () => {
+    const game = gameWith('Anna', 'Ben');
+    start(game, 'INFO', { question: 'Nur für Anna', targetPlayers: ['Anna'] });
+    assert.throws(() => game.reveal());
+    assert.throws(() => game.submitAnswer('Anna', 'x'));
+    assert.equal(game.viewFor('Anna', game.publicView()).round.question, 'Nur für Anna');
+    assert.ok(!JSON.stringify(game.viewFor('Ben', game.publicView())).includes('Nur für Anna'));
+    assert.throws(() => start(game, 'VIDEO_STREAM', { video: 'https://example.com' }));
+    start(game, 'VIDEO_STREAM', { video: 'https://youtu.be/dQw4w9WgXcQ?t=4' });
+    assert.equal(game.finishRound(), null);
+});
+
+test('YouTube-Links', () => {
+    for (const url of ['https://www.youtube.com/watch?t=1&v=dQw4w9WgXcQ', 'youtu.be/dQw4w9WgXcQ', 'https://m.youtube.com/live/dQw4w9WgXcQ?si=x', 'https://youtube.com/shorts/dQw4w9WgXcQ']) {
+        assert.equal(youtubeId(url), 'dQw4w9WgXcQ', url);
+    }
+    for (const url of ['', 'https://evil.com/watch?v=dQw4w9WgXcQ', 'https://youtube.com/watch?v=kurz']) assert.equal(youtubeId(url), null, url);
+});
+
+test('Stechen: nur die Zielgruppe antwortet, auch wenn jemand daraus entfernt wird', () => {
+    const game = gameWith('Anna', 'Ben');
+    start(game, 'TEXT', { targetPlayers: ['Ben'] });
+    assert.throws(() => game.submitAnswer('Anna', 'hallo'));
+    game.removePlayer('Ben');
+    assert.throws(() => game.submitAnswer('Anna', 'hallo'));
+});
+
+test('Eine fehlerhafte Frage lässt die laufende unberührt', () => {
+    const game = gameWith('Anna');
+    start(game, 'TEXT');
+    game.submitAnswer('Anna', 'hallo');
+    assert.throws(() => start(game, 'MC', { options: ['x'] }));
+    assert.equal(game.round.type, 'TEXT');
+    assert.equal(game.history.length, 0);
+    assert.equal(game.players.get('Anna').answer, 'hallo');
+});
+
+test('Namen: Schreibweise, Duplikate und reservierte Namen', () => {
+    const game = gameWith('Anna');
+    assert.equal(game.announce(' anna ').name, 'Anna');
+    assert.throws(() => game.createPlayer('ANNA'));
+    assert.throws(() => game.createPlayer('__proto__'));
+    assert.throws(() => game.createPlayer('  '));
+    assert.equal(game.createPlayer('constructor'), 'constructor');
+    assert.equal(game.createPlayer("O'Brien <b>"), "O'Brien <b>");
+});
+
+test('Leben bleiben zwischen 0 und 5', () => {
+    const game = gameWith('Anna');
+    game.changeLives('Anna', 9);
+    assert.equal(game.players.get('Anna').lives, 5);
+    game.changeLives('Anna', -9);
+    assert.equal(game.players.get('Anna').lives, 0);
+});
+
+test('Runde ohne Fragen wird nicht archiviert', () => {
+    const game = gameWith('Anna');
+    assert.equal(game.finishRound(), null);
+    assert.equal(game.roundNumber, 1);
+});
+
+test('Spielstände der alten Version lassen sich laden', () => {
+    const game = Game.fromData('game_1', {
+        players: { Anna: { code: '1234', lives: 2, hasAnswered: true, answer: 'x', connected: true, isVerified: true } },
+        currentRound: { type: 'MC', question: 'Alt', options: ['x', 'y'], correctAnswer: 'x', answeringOpen: true, revealed: false },
+        sessionHistory: [{ question: 'q', type: 'TEXT', correctAnswer: null, answers: {} }],
+        globalRoundCounter: 4,
+    });
+    assert.ok(game.round.id);
+    assert.equal(game.roundNumber, 4);
+    assert.ok(game.canAnswer('Anna'));
+    assert.deepEqual(Game.fromData('game_1', game.toData()).toData(), game.toData());
+});
