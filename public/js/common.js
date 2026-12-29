@@ -36,9 +36,9 @@ export const store = {
     remove(area, key) { try { window[area].removeItem(key); } catch { /* dann eben ohne */ } },
 };
 
-export function lamps(lives, large = false) {
+export function hearts(lives) {
     const total = Math.max(3, lives);
-    return h('span', { class: cls('lamps', large && 'large'), role: 'img', 'aria-label': lives === 1 ? '1 Leben' : `${lives} Leben` },
+    return h('span', { class: 'hearts', role: 'img', 'aria-label': lives === 1 ? '1 Leben' : `${lives} Leben` },
         Array.from({ length: total }, (_, i) => h('i', { class: i < lives && 'on' })));
 }
 
@@ -74,6 +74,17 @@ export function judge(type, answer, solution) {
 function partial(hits, total) {
     if (hits === total) return { good: true, text: 'Alles richtig' };
     return { good: hits === 0 ? false : undefined, text: `${hits} von ${total} richtig` };
+}
+
+/** Behält die Elemente, damit ein verlorenes Herz sichtbar ausblendet. */
+export function updateHearts(slot, lives) {
+    const current = slot.firstElementChild;
+    if (!current || current.children.length !== Math.max(3, lives)) {
+        slot.replaceChildren(hearts(lives));
+        return;
+    }
+    current.setAttribute('aria-label', `${lives} Leben`);
+    [...current.children].forEach((el, i) => el.classList.toggle('on', i < lives));
 }
 
 export function solutionBoard(solution, type) {

@@ -1,5 +1,5 @@
 import {
-    $, h, cls, hasValue, store, lamps, formatAnswer, formatNumber, solutionBoard, answerCards, tallyList, toast, timer, confirmDialog, connect,
+    $, h, cls, hasValue, store, updateHearts, formatAnswer, formatNumber, solutionBoard, answerCards, tallyList, toast, timer, confirmDialog, connect,
 } from './common.js';
 
 function nameFromUrl() {
@@ -195,7 +195,7 @@ const inputs = {
 function viewName({ round, you }) {
     if (round.type === 'WAITING') return 'waiting';
     if (round.type === 'INFO' || round.type === 'VIDEO_STREAM') {
-        return !round.targetPlayers.length || round.targetPlayers.includes(you.name) ? 'info' : 'spectator';
+        return 'info';
     }
     if (round.revealed || round.revealedAnswers.length) return 'results';
     if (you.lives <= 0) return 'out';
@@ -214,7 +214,7 @@ const views = {
     answer: (s) => inputs[s.round.type](s),
     closed: ({ you, round }) => notice('Die Abgabe ist beendet', you.hasAnswered ? `Deine Antwort: ${formatAnswer(you.answer, round.type)}` : 'Du hast nicht geantwortet.'),
     offline: () => notice('Schau zum Gamemaster', 'Die Ergebnisse werden gerade eingetragen.'),
-    spectator: () => notice('Du schaust diesmal zu', 'Das hier ist nur für andere Kandidaten.'),
+    spectator: () => notice('Du schaust diesmal zu', 'Beim Stechen sind nur andere Kandidaten dran.'),
     out: () => notice('Du bist ausgeschieden', 'Du hast keine Leben mehr und schaust ab jetzt zu.', 'out'),
     results: ({ round, players }) => [
         solutionBoard(round.correctAnswer, round.type),
@@ -228,8 +228,7 @@ function render() {
     const { round, players, you } = state;
     const view = viewName(state);
     $('round-no').textContent = `Runde ${state.roundNumber}`;
-    renderLives($('my-lives'), you.lives);
-    renderPodiums(players);
+    renderPlayers(players);
     syncAudio();
     showTime(round);
     renderQuestion(view, round);
@@ -281,35 +280,24 @@ function renderQuestion(view, round) {
     ].filter(Boolean));
 }
 
-/** Lampen bleiben dieselben Elemente, damit das Erlöschen sichtbar überblendet. */
-function renderLives(slot, lives) {
-    const current = slot.firstElementChild;
-    if (!current || current.children.length < lives) {
-        slot.replaceChildren(lamps(lives, slot.id === 'my-lives'));
-        return;
-    }
-    current.setAttribute('aria-label', `${lives} Leben`);
-    [...current.children].forEach((el, i) => el.classList.toggle('on', i < lives));
-}
+const rows = new Map();
 
-const podiums = new Map();
-
-function renderPodiums(players) {
+function renderPlayers(players) {
     const names = new Set(players.map((p) => p.name));
-    for (const [name, el] of podiums) {
-        if (!names.has(name)) { el.remove(); podiums.delete(name); }
+    for (const [name, el] of rows) {
+        if (!names.has(name)) { el.remove(); rows.delete(name); }
     }
     for (const p of players) {
-        let el = podiums.get(p.name);
+        let el = rows.get(p.name);
         if (!el) {
-            el = h('li', {}, h('span', { class: 'name', title: p.name }, p.name), h('span', { class: 'lives' }), h('small'));
-            podiums.set(p.name, el);
-            $('podiums').append(el);
+            el = h('li', {}, h('h3', { title: p.name }, p.name), h('span'), h('small'));
+            rows.set(p.name, el);
+            $('players').append(el);
         }
         const answered = p.hasAnswered && !state.round.revealed;
-        el.className = cls('podium', p.name === username && 'me', answered && 'answered', p.lives <= 0 && 'out', !p.connected && 'away');
-        renderLives(el.children[1], p.lives);
-        el.children[2].textContent = p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered ? 'Hat geantwortet' : p.name === username ? 'Das bist du' : 'Im Spiel';
+        el.className = cls('person', p.name === username && 'me', answered && 'answered', p.lives <= 0 && 'out', !p.connected && 'away');
+        updateHearts(el.children[1], p.lives);
+        el.children[2].textContent = p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered ? 'Hat geantwortet' : p.name === username ? 'Das bist du' : '';
     }
 }
 

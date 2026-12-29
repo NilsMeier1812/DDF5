@@ -1,4 +1,4 @@
-import { $, h, lamps, answerCards, solutionBoard, TYPE_LABELS } from './common.js';
+import { $, h, hearts, answerCards, solutionBoard, TYPE_LABELS } from './common.js';
 
 const root = $('archive');
 
@@ -17,7 +17,7 @@ function round(r) {
         h('header', {},
             h('h2', {}, `Runde ${r.roundId}`),
             h('ul', { class: 'standings', 'aria-label': 'Leben am Ende der Runde' }, standings.map(([name, lives]) => (
-                h('li', {}, h('span', { class: lives <= 0 && 'out' }, name), lamps(lives)))))),
+                h('li', {}, h('span', { class: lives <= 0 && 'out' }, name), hearts(lives)))))),
         r.questions.length ? r.questions.map(question) : h('p', { class: 'muted' }, 'In dieser Runde gab es keine Fragen.'));
 }
 

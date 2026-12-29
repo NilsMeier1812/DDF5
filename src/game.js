@@ -17,6 +17,8 @@ const LIMITS = { name: 24, question: 500, option: 200, answer: 500, solution: 10
 const ANSWER_TYPES = ['TEXT', 'LIST', 'MC', 'SEQUENCE', 'ESTIMATE', 'MATCHING', 'PLAYER_VOTE'];
 /** Nur zum Anzeigen: keine Antworten, keine Auflösung, kein Archiv. */
 const PASSIVE_TYPES = ['INFO', 'VIDEO_STREAM'];
+/** Fragetypen, die nur an ausgewählte Kandidaten gehen können. */
+const TIEBREAK_TYPES = ['ESTIMATE', 'PLAYER_VOTE'];
 const TYPES = [...ANSWER_TYPES, ...PASSIVE_TYPES, 'OFFLINE_RESULTS'];
 
 const DEFAULT_QUESTIONS = {
@@ -254,7 +256,7 @@ class Game {
 
         const known = (list) => (Array.isArray(list) ? list : [])
             .filter((n) => this.players.get(n)?.isVerified);
-        round.targetPlayers = [...new Set(known(input.targetPlayers))];
+        if (TIEBREAK_TYPES.includes(type)) round.targetPlayers = [...new Set(known(input.targetPlayers))];
 
         if (type === 'MC' || type === 'SEQUENCE') {
             const options = (Array.isArray(input.options) ? input.options : [])
@@ -515,15 +517,6 @@ class Game {
             })),
             history: this.history.filter((q) => q.type !== 'PLAYER_VOTE')
                 .map(({ question, type, answers }) => ({ question, type, answers })),
-        };
-    }
-
-    /** Infos und Videos mit Zielgruppe sind für alle anderen nicht bestimmt. */
-    viewFor(name, view) {
-        if (!PASSIVE_TYPES.includes(this.round.type) || this.isTargeted(name)) return view;
-        return {
-            ...view,
-            round: { ...view.round, question: '', image: null, hasHiddenImage: false, audio: null, video: null },
         };
     }
 

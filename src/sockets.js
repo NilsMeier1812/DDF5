@@ -26,7 +26,7 @@ function attachSockets(io, { state, saver, media, auth }) {
     function playerState(name, view) {
         const p = state.game.players.get(name);
         return {
-            ...state.game.viewFor(name, view),
+            ...view,
             audio: audioNow(),
             you: { name, lives: p.lives, answer: p.answer, hasAnswered: p.hasAnswered, canAnswer: state.game.canAnswer(name) },
         };

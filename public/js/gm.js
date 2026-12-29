@@ -1,5 +1,5 @@
 import {
-    $, h, cls, hasValue, store, lamps, formatAnswer, solutionBoard, answerCards, tallyList, toast, confirmDialog, timer, connect, TYPE_LABELS,
+    $, h, cls, hasValue, store, hearts, formatAnswer, solutionBoard, answerCards, tallyList, toast, confirmDialog, timer, connect, TYPE_LABELS,
 } from './common.js';
 
 const TOKEN_KEY = 'ddf5-gm-token';
@@ -73,7 +73,10 @@ function render() {
         round.targetPlayers.length ? `nur für ${round.targetPlayers.join(', ')}` : '',
         round.powerVoter.length ? `doppelte Stimme: ${round.powerVoter.join(', ')}` : '',
     ].filter(Boolean).join(', ');
-    $('question').textContent = waiting ? 'Bereit für die nächste Frage' : round.question;
+    $('question').textContent = round.question;
+    $('live').hidden = waiting;
+    $('create').hidden = !waiting;
+    $('finish-round').disabled = isPassive(round.type) && !state.history.length;
 
     renderControls(round);
     renderMedia(round);
@@ -93,12 +96,11 @@ function render() {
 function renderControls(round) {
     const { type, answeringOpen, revealed } = round;
     const running = !isPassive(type) && !revealed;
-    update($('controls'), [type, answeringOpen, revealed, state.history.length > 0], () => [
+    update($('controls'), [type, answeringOpen, revealed], () => [
         running && answeringOpen && button('Abgabe schließen', () => act('close'), 'primary'),
         running && !answeringOpen && type !== 'OFFLINE_RESULTS' && button('Abgabe wieder öffnen', () => act('reopen')),
         running && !answeringOpen && button('Auflösen', reveal, 'primary'),
-        (!isPassive(type) || state.history.length > 0) && button('Runde beenden', finishRound),
-        button('Als Nächstes', openComposer, running ? '' : 'primary'),
+        type !== 'WAITING' && button('+ Erstellen', openComposer, running ? '' : 'primary'),
     ]);
 }
 
@@ -113,25 +115,32 @@ function renderDisplay(round) {
 
 function renderPlayers(verified, pending) {
     $('pending-section').hidden = !pending.length;
-    update($('pending'), pending.map((p) => [p.name, p.code]), () => pending.map((p) => h('li', { class: 'gm-player pending' },
+    update($('pending'), pending.map((p) => [p.name, p.code]), () => pending.map((p) => h('li', { class: 'person pending' },
         h('div', {}, h('h3', {}, p.name), h('span', { class: 'code' }, p.code)), removeButton(p.name))));
 
     const focused = document.activeElement?.dataset?.focus;
     update($('players'), verified.map((p) => [p.name, p.code, p.lives, p.hasAnswered, p.connected]), () => (verified.length
-        ? verified.map((p) => h('li', { class: cls('gm-player', p.hasAnswered && 'answered', p.lives <= 0 && 'out') },
-            h('h3', {}, p.name), lamps(p.lives),
-            h('small', {}, `Code ${p.code}`, h('br'), p.connected ? (p.hasAnswered ? 'Hat geantwortet' : 'Verbunden') : 'Nicht verbunden'),
-            h('div', { class: 'controls' },
-                h('button', { type: 'button', class: 'btn icon', 'data-focus': `minus-${p.name}`, 'aria-label': `${p.name} ein Leben abziehen`, disabled: p.lives <= 0, onclick: () => act('lives', { name: p.name, amount: -1 }) }, '−'),
-                h('button', { type: 'button', class: 'btn icon', 'data-focus': `plus-${p.name}`, 'aria-label': `${p.name} ein Leben geben`, disabled: p.lives >= 5, onclick: () => act('lives', { name: p.name, amount: 1 }) }, '+'),
-                removeButton(p.name))))
+        ? verified.map((p) => h('li', { class: cls('person', p.hasAnswered && 'answered', p.lives <= 0 && 'out', !p.connected && 'away') },
+            h('h3', { title: p.name }, p.name), h('span', { class: 'code' }, p.code),
+            h('div', { class: 'stepper' },
+                lifeButton(p.name, -1, p.lives <= 0), hearts(p.lives), lifeButton(p.name, 1, p.lives >= 5)),
+            removeButton(p.name),
+            h('small', {}, p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : p.hasAnswered ? 'Hat geantwortet' : '')))
         : h('li', { class: 'muted' }, 'Noch niemand dabei. Schick den Einladungslink herum.')));
     if (focused) [...document.querySelectorAll('[data-focus]')].find((el) => el.dataset.focus === focused)?.focus();
 }
 
+function lifeButton(name, amount, disabled) {
+    return h('button', {
+        type: 'button', disabled, 'data-focus': `${amount}-${name}`,
+        'aria-label': amount > 0 ? `${name} ein Leben geben` : `${name} ein Leben abziehen`,
+        onclick: () => act('lives', { name, amount }),
+    }, amount > 0 ? '+' : '−');
+}
+
 function removeButton(name) {
     return h('button', {
-        type: 'button', class: 'btn icon', 'data-focus': `remove-${name}`, 'aria-label': `${name} entfernen`,
+        type: 'button', class: 'remove', title: 'Entfernen', 'data-focus': `remove-${name}`, 'aria-label': `${name} entfernen`,
         onclick: async () => {
             if (await confirmDialog({ title: `${name} entfernen?`, text: 'Leben und aktuelle Antwort gehen dabei verloren.', action: 'Entfernen', danger: true })) act('removePlayer', { name });
         },
@@ -225,13 +234,13 @@ function reveal() {
     act('reveal', state.round.type === 'OFFLINE_RESULTS' ? { results: offlineResults() } : {});
 }
 
-async function finishRound() {
+$('finish-round').addEventListener('click', async () => {
     if (await confirmDialog({
         title: `Runde ${state.roundNumber} beenden?`,
         text: 'Alle Fragen dieser Runde kommen ins Archiv. Bei der nächsten Abstimmung sind sie nicht mehr zu sehen.',
         action: 'Runde beenden',
     })) act('finishRound');
-}
+});
 
 $('reset').addEventListener('click', async () => {
     if (await confirmDialog({
@@ -316,12 +325,66 @@ const fields = {
 
 const requiresText = ['TEXT', 'INFO'];
 
-function showFields() {
-    const type = $('q-type').value;
-    $('q-fields').replaceChildren(...[fields[type]()].filter(Boolean));
-    $('power-voters').hidden = type !== 'PLAYER_VOTE' || !$('power-list').children.length;
-    $('q-text').placeholder = requiresText.includes(type) ? '' : 'Leer lassen für einen Standardtext';
+const groups = {
+    question: { title: 'Frage stellen', text: 'Antworten sammeln und auflösen', types: ['TEXT', 'SEQUENCE', 'LIST', 'ESTIMATE', 'MATCHING', 'MC'] },
+    vote: { title: 'Voting', text: 'Wer verliert ein Leben?', types: ['PLAYER_VOTE'] },
+    other: { title: 'Sonstiges', text: 'Infos, Videos und Ergebnisse', types: ['INFO', 'VIDEO_STREAM', 'OFFLINE_RESULTS'] },
+};
+const formats = {
+    TEXT: ['Textantwort', 'Freie Antwort eintippen'],
+    SEQUENCE: ['Reihenfolge', 'Einträge richtig sortieren'],
+    LIST: ['Aufzählen', 'Mehrere Antworten nennen'],
+    ESTIMATE: ['Schätzen', 'Eine Zahl möglichst genau treffen'],
+    MATCHING: ['Zuordnen', 'Zusammengehörige Paare finden'],
+    MC: ['Multiple Choice', 'Eine Antwort auswählen'],
+    PLAYER_VOTE: ['Voting', ''],
+    INFO: ['Infos und Regeln', 'Text oder Bild für alle zeigen'],
+    VIDEO_STREAM: ['YouTube-Video', 'Video bei allen abspielen'],
+    OFFLINE_RESULTS: ['Ergebnisse eintragen', 'Punkte aus einem Spiel außerhalb der Seite'],
+};
+const targetHints = {
+    ESTIMATE: 'Nur die ausgewählten Kandidaten schätzen. Ohne Auswahl schätzen alle.',
+    PLAYER_VOTE: 'Nur die ausgewählten Kandidaten stimmen ab. Ohne Auswahl stimmen alle ab.',
+};
+let composeType = null;
+
+const tile = (title, text, onclick) => h('button', { type: 'button', class: 'tile', onclick }, h('strong', {}, title), h('span', {}, text));
+
+function showPicker(title, tiles, onBack) {
+    $('picker').hidden = false;
+    $('composer-form').hidden = true;
+    $('picker-title').textContent = title;
+    $('picker-tiles').replaceChildren(...tiles);
+    $('picker-back').hidden = !onBack;
+    $('picker-back').onclick = onBack;
+    tiles[0].focus();
+}
+
+function pickGroup() {
+    showPicker('Was möchtest du erstellen?', Object.values(groups).map((g) => tile(g.title, g.text, () => pickFormat(g))));
+}
+
+function pickFormat(group) {
+    // Bei nur einem Format gibt es nichts auszuwählen.
+    if (group.types.length === 1) compose(group.types[0], pickGroup);
+    else showPicker(group.title, group.types.map((t) => tile(...formats[t], () => compose(t, () => pickFormat(group)))), pickGroup);
+}
+
+function compose(type, onBack) {
+    // Wer zurückgeht und dasselbe Format wählt, behält seine Eingaben.
+    if (type !== composeType || !$('q-fields').hasChildNodes()) $('q-fields').replaceChildren(...[fields[type]()].filter(Boolean));
+    composeType = type;
+    $('picker').hidden = true;
+    $('composer-form').hidden = false;
+    $('composer-title').textContent = formats[type][0];
+    $('composer-back').onclick = onBack;
     $('composer-error').textContent = '';
+    $('q-text').placeholder = requiresText.includes(type) ? '' : 'Leer lassen für einen Standardtext';
+    const anyone = $('target-list').children.length > 0;
+    $('power-voters').hidden = type !== 'PLAYER_VOTE' || !anyone;
+    $('q-targets').hidden = !targetHints[type] || !anyone;
+    $('target-hint').textContent = targetHints[type] || '';
+    $('q-text').focus();
 }
 
 function openComposer() {
@@ -334,11 +397,8 @@ function openComposer() {
             return h('label', {}, box, p.name);
         }));
     }
-    $('q-targets').hidden = !alive.length;
-    // Ein abgebrochener Entwurf bleibt stehen.
-    if (!$('q-fields').hasChildNodes()) showFields();
-    $('power-voters').hidden = $('q-type').value !== 'PLAYER_VOTE' || !alive.length;
     $('composer').showModal();
+    pickGroup();
 }
 
 const selected = (id) => [...$(id).querySelectorAll('input:checked')].map((i) => i.value);
@@ -358,8 +418,9 @@ async function mediaRef(kind) {
 }
 
 function readQuestion() {
-    const type = $('q-type').value;
-    const question = { type, question: value('q-text'), targetPlayers: selected('target-list') };
+    const type = composeType;
+    const question = { type, question: value('q-text') };
+    if (targetHints[type]) question.targetPlayers = selected('target-list');
     const texts = (selector) => [...$('q-fields').querySelectorAll(selector)].map((i) => i.value.trim());
     if (type === 'MC' || type === 'SEQUENCE') question.options = texts('[data-option]').filter(Boolean);
     if (type === 'MC') question.correctAnswer = $('q-fields').querySelector('[name=correct]:checked')?.closest('.option-row').querySelector('[data-option]').value.trim() || null;
@@ -375,7 +436,8 @@ function readQuestion() {
     return question;
 }
 
-$('q-type').addEventListener('change', showFields);
+$('create').addEventListener('click', openComposer);
+$('picker-cancel').addEventListener('click', () => $('composer').close());
 // Enter in einem Eingabefeld soll keine halbfertige Frage starten.
 $('composer-form').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) e.preventDefault(); });
 $('composer-cancel').addEventListener('click', () => $('composer').close());
@@ -391,9 +453,7 @@ $('composer-form').addEventListener('submit', async (event) => {
         const res = await request('gm:action', { type: 'start', question });
         if (!res.ok) throw new Error(res.error);
         $('composer').close();
-        const type = $('q-type').value;
         $('composer-form').reset();
-        $('q-type').value = type;
         for (const id of ['q-media', 'q-targets']) $(id).open = false;
         $('q-fields').replaceChildren();
     } catch (e) {
