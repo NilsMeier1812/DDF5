@@ -114,7 +114,7 @@ input[type=file]::file-selector-button { min-height: 40px; margin-right: .75rem;
 .show .countdown { position: sticky; top: .6rem; z-index: 2; justify-self: center; font-size: 2rem; }
 #countdown-seconds { width: 5.5rem; }
 .show #question-area { justify-items: center; text-align: center; padding-top: clamp(1rem, 9vh, 6rem); }
-.show #question-area > iframe, .show .hidden-image { width: 100%; }
+.show .hidden-image { width: 100%; }
 .show .sent { text-align: center; }
 @media (min-width: 760px) { .player-page .side { position: sticky; top: 0; height: 100dvh; overflow-y: auto; } }
 @media (max-width: 759px) {
@@ -129,7 +129,11 @@ input[type=file]::file-selector-button { min-height: 40px; margin-right: .75rem;
 .question.long { font-size: clamp(1.5rem, 5vw, 2.25rem); }
 .q-image { max-height: 42vh; border-radius: 6px; }
 
-.video { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 6px; background: #000; }
+.video[inert] { pointer-events: none; }
+.video iframe { display: block; width: 100%; height: 100%; border: 0; }
+.video-area { width: 100%; }
+.gm-live .video { max-width: 40rem; }
+.video { overflow: hidden; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 6px; background: #000; }
 .hidden-image { display: grid; place-items: center; min-height: 8rem; padding: 1rem; border: 2px dashed var(--edge); border-radius: 6px; color: var(--muted); }
 .list-inputs { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
 

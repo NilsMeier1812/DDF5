@@ -2,6 +2,7 @@ import {
     $, h, cls, hasValue, store, updateHearts, formatAnswer, formatNumber, solutionBoard, answerCards, pastQuestion, tallyList, toast, timer, countdown, confirmDialog, connect, TYPE_LABELS,
 } from './common.js';
 import { sortable } from './sortable.js';
+import { followVideo } from './youtube.js';
 
 function nameFromUrl() {
     const part = window.location.pathname.replace(/\/+$/, '').split('/').pop();
@@ -15,6 +16,7 @@ const showCountdown = countdown($('countdown'));
 
 let username = nameFromUrl();
 let joined = false;
+let video = null; // eingebettetes YouTube-Video, das dem Gamemaster folgt
 let state = null;
 const codeKey = () => `ddf5-code-${username.toLocaleLowerCase('de')}`;
 
@@ -24,6 +26,9 @@ function showLogin(title, text, { form = true } = {}) {
     joined = false;
     delete shownAreas['answer-area']; // nach einer neuen Anmeldung frisch aufbauen
     stopAudio();
+    video?.destroy();
+    video = null;
+    delete shownAreas['question-area'];
     $('game').hidden = true;
     $('login').hidden = false;
     $('login-title').textContent = title;
@@ -234,6 +239,7 @@ function render() {
     showTime(round);
     showCountdown(round);
     renderQuestion(view, round);
+    video?.apply(state.videoCue);
 
     // Eigener Bereich, damit die Lösung beim Setzen von Häkchen nicht neu aufleuchtet.
     updateArea('solution-area', [round.id, round.correctAnswer], () => solutionBoard(round.correctAnswer, round.type));
@@ -276,6 +282,8 @@ function renderQuestion(view, round) {
     const waiting = view === 'waiting';
     const { started } = state;
     updateArea('question-area', [round.id, waiting, started, round.question, round.image, round.hasHiddenImage, round.video, round.link], () => {
+        video?.destroy();
+        video = round.video ? followVideo(round.video) : null;
         if (waiting) {
             return started
                 ? [h('h1', { class: 'question' }, 'Gleich geht es weiter'), h('p', { class: 'muted' }, 'Der Gamemaster bereitet die nächste Frage vor.')]
@@ -288,10 +296,7 @@ function renderQuestion(view, round) {
             round.link && h('a', { class: 'btn primary link', href: round.link, target: '_blank', rel: 'noopener noreferrer' }, `${new URL(round.link).hostname} öffnen`),
             round.image && h('img', { class: 'q-image', src: round.image, alt: 'Bild zur Frage' }),
             round.hasHiddenImage && h('p', { class: 'hidden-image' }, 'Das Bild ist noch verdeckt'),
-            round.video && h('iframe', {
-                class: 'video', title: 'Video', allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
-                src: `https://www.youtube-nocookie.com/embed/${round.video}?autoplay=1&playsinline=1`,
-            }),
+            video?.el,
         ];
     });
 }
@@ -376,6 +381,7 @@ function setAudioStatus(text, blocked = false) {
 }
 
 socket.on('audio', applyCue);
+socket.on('video', (cue) => video?.apply(cue, 0.5));
 audio.addEventListener('loadedmetadata', followCue);
 audio.addEventListener('ended', () => setAudioStatus('Audio ist zu Ende'));
 audio.addEventListener('error', () => { if (audio.hasAttribute('src')) setAudioStatus('Das Audio lässt sich nicht laden.'); });

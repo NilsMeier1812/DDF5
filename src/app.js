@@ -15,6 +15,8 @@ const ARCHIVE_CACHE_MS = 5 * 60_000;
 
 const CSP = [
     "default-src 'self'",
+    // Steuerung der eingebetteten YouTube-Videos
+    "script-src 'self' https://www.youtube.com",
     "img-src 'self' data: https: http:",
     "media-src 'self' https: http:",
     "connect-src 'self' ws: wss:",
