@@ -109,16 +109,42 @@ export function followVideo(videoId) {
 /** Gamemaster-Ansicht: normaler Player, jede Bedienung geht über send({ playing, position }) an alle. */
 export function leadVideo(el, { videoId, cue, send, onError }) {
     let last = null;
+    let pausedAt = null;
+    let away = false; // Tab im Hintergrund, bis das Video danach wieder läuft
+
     function report() {
         const p = player.get();
-        if (!p) return;
+        // Im Hintergrund halten manche Browser das Video an. Das ist kein Pausieren durch den Gamemaster.
+        if (!p || document.hidden) return;
         const state = p.getPlayerState();
         if (![PLAYING, PAUSED, ENDED].includes(state)) return;
+        if (state !== PAUSED) { pausedAt = null; away = false; }
+        if (away) return;
+        if (state === PAUSED && last?.playing) {
+            // Der Browser kann schon kurz vor dem Tabwechsel anhalten, deshalb einen Moment abwarten.
+            pausedAt ??= performance.now();
+            if (performance.now() - pausedAt < 400) { setTimeout(report, 420); return; }
+        }
         const now = { playing: state === PLAYING, position: p.getCurrentTime() };
         if (last && last.playing === now.playing && Math.abs(position(last) - now.position) < 1) return;
         last = { ...now, at: performance.now() };
         send(now);
     }
+
+    function onVisibility() {
+        if (document.hidden) {
+            pausedAt = null;
+            away = Boolean(last?.playing);
+            return;
+        }
+        const p = player.get();
+        if (!p || !away || [PLAYING, ENDED].includes(p.getPlayerState())) return;
+        // Bei den Kandidaten lief es weiter, also dort wieder einsteigen.
+        p.seekTo(position(last), true);
+        p.playVideo();
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+
     const player = createPlayer(el, {
         videoId,
         vars: { autoplay: cue?.playing ? 1 : 0, start: Math.floor(cue?.position ?? 0) },
@@ -129,7 +155,11 @@ export function leadVideo(el, { videoId, cue, send, onError }) {
     const ticker = setInterval(report, 500);
     return {
         pause: () => player.get()?.pauseVideo(),
-        resend() { last = null; report(); },
-        destroy() { clearInterval(ticker); player.destroy(); },
+        resend() { if (last) send({ playing: last.playing, position: position(last) }); },
+        destroy() {
+            clearInterval(ticker);
+            document.removeEventListener('visibilitychange', onVisibility);
+            player.destroy();
+        },
     };
 }
