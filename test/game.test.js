@@ -313,3 +313,19 @@ test('Info mit Link, Verstecken führt zurück zum Warten', () => {
     game.setDisplay({ hidden: true });
     assert.equal(game.publicView().round.hidden, false);
 });
+
+test('Countdown: nur bei offener Abgabe, endet mit dem Schließen', () => {
+    const game = gameWith('Anna');
+    assert.throws(() => game.setCountdown(30));
+    start(game, 'TEXT');
+    for (const bad of ['', 'x', 2, 7.5, 9999]) assert.throws(() => game.setCountdown(bad), String(bad));
+    assert.equal(game.publicView().round.remaining, null);
+    game.setCountdown('30');
+    assert.ok(game.publicView().round.remaining > 29000);
+    game.setCountdown(null);
+    assert.equal(game.publicView().round.remaining, null);
+    game.setCountdown(30);
+    game.setOpen(false);
+    game.setOpen(true);
+    assert.equal(game.publicView().round.remaining, null);
+});

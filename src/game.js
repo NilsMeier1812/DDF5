@@ -13,6 +13,7 @@ const MAX_PLAYERS = 60;
 const MAX_OPTIONS = 12;
 const MAX_LIST = 20;
 const MAX_SOLUTIONS = 50;
+const COUNTDOWN = { min: 5, max: 600 }; // Sekunden
 const LIMITS = { name: 24, question: 500, option: 200, answer: 500, url: 2000 };
 
 const ANSWER_TYPES = ['TEXT', 'LIST', 'MC', 'SEQUENCE', 'ESTIMATE', 'MATCHING', 'PLAYER_VOTE'];
@@ -66,6 +67,7 @@ const emptyRound = () => ({
     marks: {}, // Vom Gamemaster als richtig markiert: { Name: true } oder beim Aufzählen { Name: [Index, ...] }
     startTime: null,
     endTime: null,
+    deadline: null, // Ende des Countdowns, danach schließt die Abgabe
 });
 
 function shuffle(list) {
@@ -471,13 +473,32 @@ class Game {
             throw new GameError('Diese Frage lässt sich nicht wieder öffnen.');
         }
         this.round.answeringOpen = open;
+        this.round.deadline = null;
         this.round.endTime = open ? null : (this.round.endTime ?? Date.now());
         if (open) this.round.revealedAnswers = [];
+    }
+
+    /** Startet einen Countdown oder bricht ihn ab (seconds = null). */
+    setCountdown(seconds) {
+        if (!this.round.answeringOpen) throw new GameError('Die Abgabe ist schon geschlossen.');
+        if (seconds === null) { this.round.deadline = null; return; }
+        const n = cleanNumber(seconds);
+        if (!Number.isInteger(n) || n < COUNTDOWN.min || n > COUNTDOWN.max) {
+            throw new GameError(`Der Countdown muss zwischen ${COUNTDOWN.min} und ${COUNTDOWN.max} Sekunden liegen.`);
+        }
+        this.round.deadline = Date.now() + n * 1000;
+    }
+
+    /** Verbleibende Millisekunden oder null, wenn kein Countdown läuft. */
+    remaining() {
+        const { answeringOpen, deadline } = this.round;
+        return answeringOpen && deadline ? Math.max(0, deadline - Date.now()) : null;
     }
 
     reveal() {
         this.requireQuestion();
         this.round.answeringOpen = false;
+        this.round.deadline = null;
         this.round.endTime ??= Date.now();
         this.round.revealed = true;
         this.round.textRevealed = true;
@@ -610,6 +631,7 @@ class Game {
                 revealed: shown,
                 revealedAnswers: round.revealedAnswers,
                 elapsed: round.startTime ? Math.max(0, (round.endTime ?? Date.now()) - round.startTime) : null,
+                remaining: this.remaining(),
                 correctAnswer: shown ? round.correctAnswer : null,
                 marks: shown ? round.marks : {},
                 tally: anyShown && isVote ? this.tally() : null,

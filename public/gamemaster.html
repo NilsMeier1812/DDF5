@@ -54,6 +54,12 @@
                 <a id="link" target="_blank" rel="noopener noreferrer" hidden></a>
                 <div id="display" class="row"></div>
                 <div class="row"><span id="count" class="count"></span><span id="timer" class="timer" role="timer" aria-label="Zeit" hidden></span></div>
+                <form id="countdown-form" class="row" novalidate>
+                    <span id="countdown" class="countdown" role="timer" aria-label="Countdown" hidden></span>
+                    <button id="countdown-stop" type="button" class="btn">Countdown stoppen</button>
+                    <label id="countdown-length" class="row"><input id="countdown-seconds" type="number" min="5" max="600" value="30" inputmode="numeric"> Sekunden</label>
+                    <button id="countdown-start" class="btn">Countdown starten</button>
+                </form>
             </section>
             <div id="solution-area"></div>
             <section id="results" class="stack"></section>

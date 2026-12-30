@@ -189,3 +189,26 @@ test('Speichern wird nach einem Fehler wiederholt', async () => {
     await saver.flush();
     assert.equal(calls, 3);
 });
+
+test('Der Countdown schließt die Abgabe, auch nach einem Neustart', async (t) => {
+    const ctx = await setup(t);
+    const gm = await ctx.gm();
+    const anna = await ctx.player('Anna');
+    assert.equal((await anna.act('countdown', { seconds: 30 })).ok, false);
+    await gm.act('start', { question: { type: 'TEXT', question: 'F?' } });
+    assert.equal((await gm.act('countdown', { seconds: 30 })).ok, true);
+    await until(() => anna.state?.round.remaining > 29000);
+    // Verkürzt, damit der Test nicht 30 Sekunden wartet.
+    ctx.app.state.game.round.deadline = Date.now() + 150;
+    await gm.act('display', { text: true });
+    await until(() => anna.state.round.answeringOpen === false);
+    assert.equal((await anna.ask('player:answer', { roundId: anna.state.round.id, answer: 'x' })).ok, false);
+
+    await gm.act('reopen');
+    await gm.act('countdown', { seconds: 30 });
+    ctx.app.state.game.round.deadline = Date.now() + 400;
+    await gm.act('display', { text: true });
+    await ctx.restart();
+    assert.equal(ctx.app.state.game.round.answeringOpen, true);
+    await until(() => ctx.app.state.game.round.answeringOpen === false);
+});

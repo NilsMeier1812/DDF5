@@ -11,6 +11,7 @@ function attachSockets(io, { state, saver, media, auth }) {
     const codeAttempts = new AttemptLimiter(8, 60_000);
     const gmAttempts = new AttemptLimiter(10, 60_000);
     let audio = null; // { playing, position, at }
+    let countdown; // Timer, der die Abgabe schließt
 
     const allSockets = () => [...io.of('/').sockets.values()];
 
@@ -41,7 +42,21 @@ function attachSockets(io, { state, saver, media, auth }) {
         io.to(GM_ROOM).emit('gm:state', state.game.gmView(connected));
     }
 
+    /** Stellt den Timer passend zum Spielstand, auch nach einem Neustart des Servers. */
+    function syncCountdown() {
+        clearTimeout(countdown);
+        const ms = state.game.remaining();
+        if (ms === null) return;
+        countdown = setTimeout(() => {
+            if (state.game.remaining() === 0) {
+                state.game.setOpen(false);
+                changed();
+            } else syncCountdown();
+        }, ms);
+    }
+
     function changed() {
+        syncCountdown();
         saver.save(state.game);
         broadcast();
     }
@@ -73,6 +88,7 @@ function attachSockets(io, { state, saver, media, auth }) {
         },
         close() { state.game.setOpen(false); changed(); },
         reopen() { state.game.setOpen(true); changed(); },
+        countdown({ seconds = null }) { state.game.setCountdown(seconds); changed(); },
         reveal() { state.game.reveal(); changed(); },
         revealAnswers() { state.game.revealAnswers(); changed(); },
         mark({ name, item, correct }) { state.game.setMark(name, { item, correct }); changed(); },
@@ -101,6 +117,7 @@ function attachSockets(io, { state, saver, media, auth }) {
             saver.save(state.game);
             state.game = new Game();
             audio = null;
+            syncCountdown();
             saver.switchGame(state.game);
             endSession(() => true, 'new-game');
             broadcast();
@@ -186,6 +203,9 @@ function attachSockets(io, { state, saver, media, auth }) {
 
         socket.on('disconnect', () => { if (socket.data.player) broadcast(); });
     });
+
+    syncCountdown();
+    return { stop: () => clearTimeout(countdown) };
 }
 
 module.exports = { attachSockets };
