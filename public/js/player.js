@@ -1,6 +1,7 @@
 import {
-    $, h, cls, hasValue, store, updateHearts, formatAnswer, formatNumber, solutionBoard, answerCards, tallyList, toast, timer, confirmDialog, connect,
+    $, h, cls, hasValue, store, updateHearts, formatAnswer, formatNumber, solutionBoard, answerCards, pastQuestion, tallyList, toast, timer, confirmDialog, connect, TYPE_LABELS,
 } from './common.js';
+import { sortable } from './sortable.js';
 
 function nameFromUrl() {
     const part = window.location.pathname.replace(/\/+$/, '').split('/').pop();
@@ -14,14 +15,13 @@ const showTime = timer($('timer'));
 let username = nameFromUrl();
 let joined = false;
 let state = null;
-let shownKey = '';
 const codeKey = () => `ddf5-code-${username.toLocaleLowerCase('de')}`;
 
 // --- Anmeldung ---------------------------------------------------------------
 
 function showLogin(title, text, { form = true } = {}) {
     joined = false;
-    shownKey = '';
+    delete shownAreas['answer-area']; // nach einer neuen Anmeldung frisch aufbauen
     stopAudio();
     $('game').hidden = true;
     $('login').hidden = false;
@@ -94,11 +94,35 @@ async function send(answer) {
 
 const submitButton = (onclick) => h('button', { type: 'button', class: 'btn primary big', onclick }, 'Antwort abgeben');
 
+/** Schätzen ohne Bereich: nur ein Feld für ganze Zahlen. */
+function openEstimate(you) {
+    const number = h('input', { type: 'number', step: 1, 'aria-label': 'Deine Schätzung', placeholder: '?', value: you.answer ?? '' });
+    // Tausenderpunkte würden sonst als Komma gelesen: 1.000 wäre 1.
+    number.addEventListener('beforeinput', (e) => { if (e.data && /[^\d-]/.test(e.data)) e.preventDefault(); });
+    const submit = () => {
+        if (number.value === '') number.focus();
+        else send(Number(number.value));
+    };
+    number.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    return [h('div', { class: 'estimate' }, number), h('p', { class: 'hint' }, 'Gib eine ganze Zahl ein, ohne Punkt und Komma.'), submitButton(submit)];
+}
+
+const dragHint = () => h('p', { class: 'hint' }, 'Zieh die Karten an ihren Platz oder nutze die Pfeile.');
+
 const inputs = {
     MC({ round, you }) {
-        return h('div', { class: 'choices' }, round.options.map((option) => h('button', {
-            type: 'button', class: 'choice', 'data-choice': option, 'aria-pressed': String(you.answer === option), onclick: () => send(option),
-        }, option)));
+        const chosen = new Set(you.answer ?? []);
+        return [
+            h('p', { class: 'hint' }, 'Du kannst mehrere Antworten auswählen.'),
+            h('div', { class: 'choices' }, round.options.map((option) => h('button', {
+                type: 'button', class: 'choice', 'aria-pressed': String(chosen.has(option)),
+                onclick: (e) => {
+                    if (!chosen.delete(option)) chosen.add(option);
+                    e.currentTarget.setAttribute('aria-pressed', String(chosen.has(option)));
+                },
+            }, option))),
+            submitButton(() => (chosen.size ? send([...chosen]) : toast('Wähle mindestens eine Antwort aus.', { bad: true }))),
+        ];
     },
 
     TEXT({ you }) {
@@ -124,6 +148,7 @@ const inputs = {
     },
 
     ESTIMATE({ round, you }) {
+        if (round.min === null) return openEstimate(you);
         const step = Number.isInteger(round.min) && Number.isInteger(round.max) ? 1 : 'any';
         const range = { min: round.min, max: round.max };
         const number = h('input', { type: 'number', step: 'any', inputmode: 'decimal', 'aria-label': 'Deine Schätzung', placeholder: '?', ...range });
@@ -142,66 +167,40 @@ const inputs = {
     },
 
     SEQUENCE({ round, you }) {
-        const items = [...(Array.isArray(you.answer) ? you.answer : round.options)];
-        const list = h('ol', { class: 'sequence' });
-        const move = (from, to) => {
-            [items[from], items[to]] = [items[to], items[from]];
-            draw();
-            const row = list.children[to];
-            (row.querySelector(`[data-dir="${to < from ? 'up' : 'down'}"]:not(:disabled)`) || row.querySelector('button:not(:disabled)')).focus();
-        };
-        const draw = () => list.replaceChildren(...items.map((item, i) => h('li', {},
-            h('span', { class: 'pos' }, String(i + 1)), h('span', {}, item),
-            h('button', { type: 'button', class: 'btn icon', 'data-dir': 'up', 'aria-label': `${item} nach oben`, disabled: i === 0, onclick: () => move(i, i - 1) }, '↑'),
-            h('button', { type: 'button', class: 'btn icon', 'data-dir': 'down', 'aria-label': `${item} nach unten`, disabled: i === items.length - 1, onclick: () => move(i, i + 1) }, '↓'))));
-        draw();
-        return [list, submitButton(() => send(items))];
+        const list = sortable({ labels: round.options.map((_, i) => String(i + 1)), items: you.answer ?? round.options });
+        return [dragHint(), list.el, submitButton(() => send(list.value()))];
     },
 
     MATCHING({ round, you }) {
-        const selects = round.lefts.map((left) => {
-            const select = h('select', { 'aria-label': `Passt zu ${left}` },
-                h('option', { value: '' }, 'Bitte wählen'), round.rights.map((r) => h('option', { value: r }, r)));
-            select.value = you.answer?.[left] ?? '';
-            return [left, select];
+        const list = sortable({
+            labels: round.lefts, items: you.answer ? round.lefts.map((l) => you.answer[l]) : round.rights, swap: true,
         });
-        return [
-            h('ul', { class: 'match' }, selects.map(([left, select]) => h('li', {}, h('strong', {}, left), select))),
-            submitButton(() => {
-                const open = selects.find(([, s]) => !s.value);
-                if (open) {
-                    open[1].focus();
-                    toast('Ordne erst alles zu.', { bad: true });
-                } else send(Object.fromEntries(selects.map(([l, s]) => [l, s.value])));
-            }),
-        ];
+        return [dragHint(), list.el, submitButton(() => {
+            const rights = list.value();
+            send(Object.fromEntries(round.lefts.map((l, i) => [l, rights[i]])));
+        })];
     },
 
-    PLAYER_VOTE({ round, players, history, you }) {
-        const candidates = players.filter((p) => p.lives > 0 && p.name !== you.name
-            && (!round.targetPlayers.length || round.targetPlayers.includes(p.name)));
+    PLAYER_VOTE({ round, players }) {
+        const candidates = votable(round, players);
         if (!candidates.length) return h('p', { class: 'notice' }, 'Es gibt gerade niemanden, für den du stimmen kannst.');
-        return h('ul', { class: 'votes' }, candidates.map(({ name }) => h('li', { class: 'vote', 'data-vote': name },
-            h('div', { class: 'vote-head' }, h('h3', {}, name),
-                h('button', { type: 'button', class: 'btn', 'data-choice': name, 'aria-pressed': 'false', 'aria-label': `Für ${name} stimmen`, onclick: () => send(name) }, 'Stimmen')),
-            history.length > 0 && h('details', {}, h('summary', {}, 'Antworten ansehen'),
-                h('dl', { class: 'past' }, history.map((q) => h('div', {},
-                    h('dt', {}, q.question),
-                    h('dd', {}, formatAnswer(Object.hasOwn(q.answers, name) ? q.answers[name] : null, q.type)))))))));
+        return h('div', { class: 'choices' }, candidates.map(({ name }) => h('button', {
+            type: 'button', class: 'choice', 'data-vote': name, 'aria-pressed': 'false', onclick: () => send(name),
+        }, name)));
     },
 };
+
+const votable = (round, players) => players.filter((p) => p.lives > 0
+    && (!round.targetPlayers.length || round.targetPlayers.includes(p.name)));
 
 // --- Darstellung -------------------------------------------------------------
 
 function viewName({ round, you }) {
     if (round.type === 'WAITING') return 'waiting';
-    if (round.type === 'INFO' || round.type === 'VIDEO_STREAM') {
-        return 'info';
-    }
+    if (round.type === 'INFO' || round.type === 'VIDEO_STREAM') return round.hidden ? 'waiting' : 'info';
     if (round.revealed || round.revealedAnswers.length) return 'results';
     if (you.lives <= 0) return 'out';
     if (!you.canAnswer) return 'spectator';
-    if (round.type === 'OFFLINE_RESULTS') return 'offline';
     if (!round.answeringOpen) return 'closed';
     return round.isInputBlocked ? 'blocked' : 'answer';
 }
@@ -214,14 +213,14 @@ const views = {
     blocked: () => notice('Die Eingabe ist noch gesperrt', 'Gleich darfst du antworten.'),
     answer: (s) => inputs[s.round.type](s),
     closed: ({ you, round }) => notice('Die Abgabe ist beendet', you.hasAnswered ? `Deine Antwort: ${formatAnswer(you.answer, round.type)}` : 'Du hast nicht geantwortet.'),
-    offline: () => notice('Schau zum Gamemaster', 'Die Ergebnisse werden gerade eingetragen.'),
     spectator: () => notice('Du schaust diesmal zu', 'Beim Stechen sind nur andere Kandidaten dran.'),
     out: () => notice('Du bist ausgeschieden', 'Du hast keine Leben mehr und schaust ab jetzt zu.', 'out'),
     results: ({ round, players }) => [
-        solutionBoard(round.correctAnswer, round.type),
         round.tally && tallyList(round.tally),
         // Bei Abstimmungen zeigt schon die Auszählung alles, was öffentlich ist.
-        round.type !== 'PLAYER_VOTE' && answerCards(players, { type: round.type, solution: round.correctAnswer, order: round.revealedAnswers }),
+        round.type !== 'PLAYER_VOTE' && answerCards(players, {
+            type: round.type, solution: round.correctAnswer, marks: round.marks, total: round.answerCount, order: round.revealedAnswers,
+        }),
     ],
 };
 
@@ -229,62 +228,75 @@ function render() {
     const { round, players, you } = state;
     const view = viewName(state);
     $('round-no').textContent = `Runde ${state.roundNumber}`;
-    renderPlayers(players);
+    renderPlayers(players, round);
     syncAudio();
     showTime(round);
     renderQuestion(view, round);
 
+    // Eigener Bereich, damit die Lösung beim Setzen von Häkchen nicht neu aufleuchtet.
+    updateArea('solution-area', [round.id, round.correctAnswer], () => solutionBoard(round.correctAnswer, round.type));
+    const past = round.type === 'PLAYER_VOTE' ? state.history : [];
+    updateArea('history', past, () => past.length > 0 && [h('h2', {}, 'Antworten dieser Runde'), past.map(historyEntry)]);
+
     // Eingaben nur neu aufbauen, wenn sich etwas Sichtbares ändert, damit nichts Getipptes verloren geht.
-    const extra = view === 'answer' && round.type === 'PLAYER_VOTE' ? players.filter((p) => p.lives > 0).map((p) => p.name)
-        : view === 'results' ? [round.tally, players.map((p) => [p.name, p.answer])]
+    const extra = view === 'answer' && round.type === 'PLAYER_VOTE' ? votable(round, players).map((p) => p.name)
+        : view === 'results' ? [round.revealed, round.marks, round.tally, players.map((p) => [p.name, p.answer])]
             : view === 'closed' ? you.answer : null;
-    const key = JSON.stringify([round.id, view, extra]);
-    if (key !== shownKey) {
-        shownKey = key;
-        $('answer-area').replaceChildren(...[views[view](state)].flat().filter(Boolean));
-    }
+    updateArea('answer-area', [round.id, view, extra], () => views[view](state));
 
     const answered = view === 'answer' && you.hasAnswered;
-    const eligible = players.filter((p) => p.lives > 0
-        && (round.type === 'PLAYER_VOTE' || !round.targetPlayers.length || round.targetPlayers.includes(p.name)));
+    const eligible = players.filter((p) => mayAnswer(round, p));
     const progress = `${eligible.filter((p) => p.hasAnswered).length} von ${eligible.length} haben abgegeben.`;
     $('sent').textContent = view !== 'answer' ? '' : answered ? `Deine Antwort ist da, du kannst sie noch ändern. ${progress}` : progress;
-    for (const button of document.querySelectorAll('[data-choice]')) {
-        const chosen = answered && button.dataset.choice === you.answer;
-        button.setAttribute('aria-pressed', String(chosen));
-        const card = button.closest('.vote');
-        if (card) {
-            card.classList.toggle('chosen', chosen);
-            button.classList.toggle('primary', chosen);
-            button.textContent = chosen ? 'Gewählt' : 'Stimmen';
-        }
+    for (const button of document.querySelectorAll('[data-vote]')) {
+        button.setAttribute('aria-pressed', String(answered && button.dataset.vote === you.answer));
     }
 }
 
-let shownQuestion = '';
+const mayAnswer = (round, p) => p.lives > 0
+    && (round.type === 'PLAYER_VOTE' || !round.targetPlayers.length || round.targetPlayers.includes(p.name));
+
+const historyEntry = (q) => h('details', {},
+    h('summary', {}, h('strong', {}, q.question), h('span', { class: 'muted' }, TYPE_LABELS[q.type])), pastQuestion(q, 'h3'));
+
+const shownAreas = {};
+
+/** Ersetzt einen Bereich nur, wenn sich seine Daten geändert haben. */
+function updateArea(id, data, build) {
+    const key = JSON.stringify(data);
+    if (shownAreas[id] === key) return;
+    shownAreas[id] = key;
+    $(id).replaceChildren(...[build()].flat(2).filter(Boolean));
+}
 
 /** Getrennt vom Antwortbereich, damit ein aufgedecktes Bild keine Eingaben verwirft und ein Video nicht neu startet. */
 function renderQuestion(view, round) {
-    const key = JSON.stringify([round.id, view === 'waiting', round.question, round.image, round.hasHiddenImage, round.video]);
-    if (key === shownQuestion) return;
-    shownQuestion = key;
     const waiting = view === 'waiting';
-    const text = waiting ? 'Gleich geht es weiter' : round.question ?? 'Die Frage kommt gleich';
-    $('question-area').replaceChildren(...[
-        text && h('h1', { class: cls('question', text.length > 90 && 'long') }, text),
-        waiting && h('p', { class: 'muted' }, 'Der Gamemaster bereitet die nächste Frage vor.'),
-        round.image && h('img', { class: 'q-image', src: round.image, alt: 'Bild zur Frage' }),
-        round.hasHiddenImage && h('p', { class: 'hidden-image' }, 'Das Bild ist noch verdeckt'),
-        round.video && h('iframe', {
-            class: 'video', title: 'Video', allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
-            src: `https://www.youtube-nocookie.com/embed/${round.video}?autoplay=1&playsinline=1`,
-        }),
-    ].filter(Boolean));
+    const { started } = state;
+    updateArea('question-area', [round.id, waiting, started, round.question, round.image, round.hasHiddenImage, round.video, round.link], () => {
+        if (waiting) {
+            return started
+                ? [h('h1', { class: 'question' }, 'Gleich geht es weiter'), h('p', { class: 'muted' }, 'Der Gamemaster bereitet die nächste Frage vor.')]
+                : [h('h1', { class: 'question' }, 'Schön, dass du da bist!'), h('p', { class: 'muted' }, 'Es geht gleich los. Mach dich bereit!')];
+        }
+        const text = round.question ?? 'Die Frage kommt gleich';
+        return [
+            h('h1', { class: cls('question', text.length > 90 && 'long') }, text),
+            round.targetPlayers.length > 0 && h('p', { class: 'muted' }, `Stechen zwischen ${round.targetPlayers.join(' und ')}`),
+            round.link && h('a', { class: 'btn primary link', href: round.link, target: '_blank', rel: 'noopener noreferrer' }, `${new URL(round.link).hostname} öffnen`),
+            round.image && h('img', { class: 'q-image', src: round.image, alt: 'Bild zur Frage' }),
+            round.hasHiddenImage && h('p', { class: 'hidden-image' }, 'Das Bild ist noch verdeckt'),
+            round.video && h('iframe', {
+                class: 'video', title: 'Video', allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
+                src: `https://www.youtube-nocookie.com/embed/${round.video}?autoplay=1&playsinline=1`,
+            }),
+        ];
+    });
 }
 
 const rows = new Map();
 
-function renderPlayers(players) {
+function renderPlayers(players, round) {
     const names = new Set(players.map((p) => p.name));
     for (const [name, el] of rows) {
         if (!names.has(name)) { el.remove(); rows.delete(name); }
@@ -296,10 +308,11 @@ function renderPlayers(players) {
             rows.set(p.name, el);
             $('players').append(el);
         }
-        const answered = p.hasAnswered && !state.round.revealed;
-        el.className = cls('person', p.name === username && 'me', answered && 'answered', p.lives <= 0 && 'out', !p.connected && 'away');
+        const answered = p.hasAnswered && !round.revealed;
+        const asked = round.answeringOpen && mayAnswer(round, p);
+        el.className = cls('person', p.name === username && 'me', asked && (answered ? 'answered' : 'missing'), p.lives <= 0 && 'out', !p.connected && 'away');
         updateHearts(el.children[1], p.lives);
-        el.children[2].textContent = p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered ? 'Hat geantwortet' : p.name === username ? 'Das bist du' : '';
+        el.children[2].textContent = p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered ? 'Hat geantwortet' : '';
     }
 }
 

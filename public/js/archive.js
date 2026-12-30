@@ -1,14 +1,12 @@
-import { $, h, hearts, answerCards, solutionBoard, TYPE_LABELS } from './common.js';
+import { $, h, hearts, pastQuestion, TYPE_LABELS } from './common.js';
 
 const root = $('archive');
 
 function question(q, index) {
-    const entries = Object.entries(q.answers || {}).map(([name, answer]) => ({ name, answer }));
     return h('article', {},
         h('p', { class: 'muted' }, `Frage ${index + 1}: ${TYPE_LABELS[q.type] || 'Frage'}`),
         h('h3', {}, q.question || 'Frage ohne Text'),
-        solutionBoard(q.correctAnswer, q.type),
-        answerCards(entries, { type: q.type, solution: q.correctAnswer, heading: 'h4' }));
+        pastQuestion(q, 'h4'));
 }
 
 function round(r) {

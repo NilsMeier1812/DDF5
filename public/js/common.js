@@ -46,16 +46,34 @@ export const formatNumber = (n) => Number(n).toLocaleString('de-DE', { maximumFr
 
 export function formatAnswer(value, type) {
     if (!hasValue(value)) return 'Keine Antwort';
-    if (Array.isArray(value)) return value.map((v, i) => `${i + 1}. ${v}`).join('\n');
+    if (Array.isArray(value)) return type === 'SEQUENCE' ? value.map((v, i) => `${i + 1}. ${v}`).join('\n') : value.join(', ');
     if (typeof value === 'object') return Object.entries(value).map(([l, r]) => `${l}: ${r}`).join('\n');
+    if (type === 'OFFLINE_RESULTS' && typeof value === 'number') return `${value}. Platz`;
     if (type === 'ESTIMATE' && Number.isFinite(Number(value))) return formatNumber(value);
     return String(value);
 }
 
-/** Vergleicht eine Antwort mit der Lösung. Freitext bewertet der Gamemaster selbst. */
-export function judge(type, answer, solution) {
-    if (!hasValue(answer) || !hasValue(solution)) return null;
-    if (type === 'MC') return answer === solution ? { good: true, text: 'Richtig' } : { good: false, text: 'Falsch' };
+/**
+ * Bewertet eine Antwort: { good, text, diff } oder null, wenn es nichts zu bewerten gibt.
+ * mark kommt vom Gamemaster, beim Aufzählen als Liste der richtigen Einträge.
+ */
+function judge({ type, answer, solution, mark, marked, total }) {
+    if (type === 'LIST') return marked ? partial(mark?.length || 0, total || answer.length) : null;
+    const auto = compare(type, answer, solution);
+    if (!mark) return auto;
+    return type === 'ESTIMATE' && auto ? { ...auto, good: true } : { good: true, text: 'Richtig' };
+}
+
+function compare(type, answer, solution) {
+    if (!hasValue(solution)) return null;
+    if (type === 'MC') {
+        const [chosen, correct] = [[answer].flat(), [solution].flat()]; // ältere Spiele kennen nur eine Antwort
+        const hits = chosen.filter((o) => correct.includes(o)).length;
+        const misses = chosen.length - hits;
+        if (!hits) return { good: false, text: 'Falsch' };
+        if (hits === correct.length && !misses) return { good: true, text: 'Richtig' };
+        return { text: `${hits} von ${correct.length} richtig${misses ? `, ${misses} falsch` : ''}` };
+    }
     if (type === 'ESTIMATE') {
         const diff = Math.abs(Number(answer) - Number(String(solution).replace(',', '.')));
         if (!Number.isFinite(diff)) return null;
@@ -72,9 +90,26 @@ export function judge(type, answer, solution) {
 }
 
 function partial(hits, total) {
-    if (hits === total) return { good: true, text: 'Alles richtig' };
+    if (hits >= total) return { good: true, text: 'Alles richtig' };
     return { good: hits === 0 ? false : undefined, text: `${hits} von ${total} richtig` };
 }
+
+/** Zerlegt mehrteilige Antworten in Zeilen mit eigener Bewertung (true, false oder unbewertet). */
+function answerParts({ type, answer, solution, mark }) {
+    const rate = (check) => (hasValue(solution) && mark !== true ? check() : undefined);
+    if (type === 'LIST' && Array.isArray(answer)) return answer.map((text, i) => ({ text, good: mark?.includes(i) || undefined }));
+    if (type === 'MC') return [answer].flat().map((text) => ({ text, good: rate(() => [solution].flat().includes(text)) }));
+    if (type === 'SEQUENCE' && Array.isArray(answer)) {
+        return answer.map((text, i) => ({ text: `${i + 1}. ${text}`, good: rate(() => solution[i] === text) }));
+    }
+    if (type === 'MATCHING' && typeof answer === 'object') {
+        return Object.entries(answer).map(([l, r]) => ({ text: `${l}: ${r}`, good: rate(() => solution[l] === r) }));
+    }
+    return null;
+}
+
+const sign = (good) => (good === undefined ? null
+    : h('span', { class: cls('sign', good ? 'yes' : 'no'), role: 'img', 'aria-label': good ? 'richtig' : 'falsch' }, good ? '✓' : '✗'));
 
 /** Behält die Elemente, damit ein verlorenes Herz sichtbar ausblendet. */
 export function updateHearts(slot, lives) {
@@ -89,25 +124,73 @@ export function updateHearts(slot, lives) {
 
 export function solutionBoard(solution, type) {
     if (!hasValue(solution)) return null;
-    return h('div', { class: 'solution' }, h('p', {}, 'Richtige Antwort'), h('strong', {}, formatAnswer(solution, type)));
+    const several = ['LIST', 'MC'].includes(type) && Array.isArray(solution) && solution.length > 1;
+    return h('div', { class: 'solution' }, h('p', {}, several ? 'Richtige Antworten' : 'Richtige Antwort'),
+        several ? h('ul', {}, solution.map((s) => h('li', {}, s))) : h('strong', {}, formatAnswer(solution, type)));
+}
+
+/** Platzierungen aus einem Spiel außerhalb der Seite, der Beste steht oben. */
+function ranking(entries) {
+    const sorted = [...entries].sort((a, b) => a.answer - b.answer || a.name.localeCompare(b.name, 'de'));
+    return h('ul', { class: 'ranking' }, sorted.map(({ name, answer }) => h('li', { class: answer === 1 && 'first' },
+        h('span', { class: 'place', 'aria-label': `Platz ${answer}` }, `${answer}.`), h('strong', {}, name))));
 }
 
 /**
  * entries: [{ name, answer }], extra(name) kann pro Karte ein zusätzliches Element liefern.
  * order: einzeln aufgedeckte Namen, die zuletzt aufgedeckte Antwort steht vorn.
+ * marks und total: Häkchen des Gamemasters und verlangte Anzahl beim Aufzählen.
+ * onMark(name, { item, correct }): macht die Häkchen anklickbar.
  */
-export function answerCards(entries, { type, solution = null, heading = 'h3', powerVoter = [], order = [], extra = () => null }) {
-    const rated = entries.filter((e) => hasValue(e.answer)).map((e) => ({ ...e, verdict: judge(type, e.answer, solution) }));
+export function answerCards(entries, {
+    type, solution = null, marks = {}, total = null, heading = 'h3', powerVoter = [], order = [], extra = () => null, onMark = null,
+}) {
+    const given = entries.filter((e) => hasValue(e.answer));
+    if (!given.length) return h('p', { class: 'muted' }, 'Es gibt keine Antworten.');
+    if (type === 'OFFLINE_RESULTS' && given.every((e) => typeof e.answer === 'number')) return ranking(given);
+
+    const marked = Object.keys(marks).length > 0;
+    const rated = given.map(({ name, answer }) => {
+        const mark = Object.hasOwn(marks, name) ? marks[name] : null;
+        return {
+            name, answer, mark, verdict: judge({ type, answer, solution, mark, marked, total }), parts: answerParts({ type, answer, solution, mark }),
+        };
+    });
     if (type === 'ESTIMATE' && hasValue(solution)) rated.sort((a, b) => (a.verdict?.diff ?? 0) - (b.verdict?.diff ?? 0));
     else rated.sort((a, b) => order.indexOf(b.name) - order.indexOf(a.name));
-    if (!rated.length) return h('p', { class: 'muted' }, 'Es gibt keine Antworten.');
-    return h('div', { class: 'answers' }, rated.map(({ name, answer, verdict }) => h('div', {
-        class: cls('answer', verdict?.good === true && 'good', verdict?.good === false && 'bad', !verdict && order.includes(name) && 'shown'),
-    },
-    h(heading, {}, type === 'PLAYER_VOTE' ? `${name} stimmt für` : name),
-    h('p', {}, formatAnswer(answer, type)),
-    verdict && h('p', { class: 'verdict' }, verdict.text),
-    powerVoter.includes(name) && h('p', { class: 'verdict' }, 'Stimme zählt doppelt'), extra(name))));
+
+    const markButton = (name, on, label, item) => h('button', {
+        type: 'button', class: 'mark', 'aria-pressed': String(on), 'data-focus': `mark-${name}-${item ?? ''}`,
+        onclick: () => onMark(name, { item, correct: !on }),
+    }, h('span', { class: 'tick', 'aria-hidden': 'true' }, on ? '✓' : ''), label);
+
+    const body = ({ name, answer, parts }) => {
+        if (!parts) return h('p', {}, formatAnswer(answer, type));
+        return h('ul', { class: 'parts' }, parts.map(({ text, good }, i) => h('li', {},
+            onMark && type === 'LIST' ? markButton(name, Boolean(good), text, i)
+                : [sign(good) || (parts.some((p) => p.good !== undefined) && h('span', { class: 'sign' })), h('span', {}, text)])));
+    };
+
+    return h('div', { class: 'answers' }, rated.map((entry) => {
+        const { name, mark, verdict } = entry;
+        return h('div', {
+            class: cls('answer', verdict?.good === true && 'good', verdict?.good === false && 'bad', !verdict && order.includes(name) && 'shown'),
+        },
+        h(heading, {}, type === 'PLAYER_VOTE' ? `${name} stimmt für` : name, verdict?.good === true && sign(true)),
+        body(entry),
+        verdict && h('p', { class: 'verdict' }, verdict.text),
+        powerVoter.includes(name) && h('p', { class: 'verdict' }, 'Stimme zählt doppelt'),
+        // Was die Lösung schon als richtig erkennt, braucht kein Häkchen.
+        onMark && type !== 'LIST' && (mark || verdict?.good !== true) && markButton(name, Boolean(mark), 'Als richtig markieren'),
+        extra(name));
+    }));
+}
+
+/** Lösung und Antworten einer Frage aus dem Verlauf oder Archiv. */
+export function pastQuestion(q, heading) {
+    const entries = Object.entries(q.answers || {}).map(([name, answer]) => ({ name, answer }));
+    return h('div', { class: 'past-question' }, solutionBoard(q.correctAnswer, q.type),
+        answerCards(entries, { type: q.type, solution: q.correctAnswer, marks: q.marks, total: q.answerCount, heading }));
 }
 
 /** extra(name) kann pro Zeile ein zusätzliches Element liefern. */
