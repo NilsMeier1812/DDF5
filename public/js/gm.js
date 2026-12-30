@@ -1,6 +1,7 @@
 import {
     $, h, cls, hasValue, store, hearts, solutionBoard, answerCards, pastQuestion, tallyList, toast, confirmDialog, timer, countdown, connect, TYPE_LABELS,
 } from './common.js';
+import { leadVideo } from './youtube.js';
 
 const TOKEN_KEY = 'ddf5-gm-token';
 const { socket, request } = connect();
@@ -8,6 +9,7 @@ const audio = $('audio');
 const showTime = timer($('timer'));
 const showCountdown = countdown($('countdown'));
 let state = null;
+let video = null; // { roundId, hidden, player }
 
 const isPassive = (type) => ['WAITING', 'INFO', 'VIDEO_STREAM'].includes(type);
 
@@ -18,6 +20,7 @@ async function login(credentials) {
     if (res.ok) store.set('sessionStorage', TOKEN_KEY, res.token);
     $('login').hidden = res.ok;
     $('game').hidden = !res.ok;
+    video?.player.resend(); // nach einem Neustart kennt der Server die Position nicht mehr
     return res;
 }
 
@@ -215,6 +218,8 @@ function renderMedia(round) {
     $('video').hidden = !round.video;
     if (round.video) $('video').href = `https://www.youtube.com/watch?v=${round.video}`;
 
+    renderVideo(round);
+
     $('link').hidden = !round.link;
     if (round.link) { $('link').href = round.link; $('link').textContent = round.link; }
 
@@ -223,6 +228,28 @@ function renderMedia(round) {
     audio.dataset.round = round.id;
     if (round.audio) audio.src = round.audio;
     else if (audio.hasAttribute('src')) { audio.removeAttribute('src'); audio.load(); }
+}
+
+/** Der Gamemaster bedient den Player hier, bei den Kandidaten läuft das Video genauso. */
+function renderVideo(round) {
+    $('video-lead').hidden = !round.video;
+    $('video-hint').hidden = !round.video;
+    if (video && video.roundId !== round.id) { video.player.destroy(); video = null; }
+    if (!round.video) return;
+    if (!video) {
+        $('video-hint').textContent = 'Was du hier abspielst, pausierst oder spulst, passiert auch bei allen Kandidaten.';
+        video = {
+            roundId: round.id,
+            player: leadVideo($('video-lead'), {
+                videoId: round.video,
+                cue: state.videoCue,
+                send: (cue) => socket.emit('gm:action', { type: 'video', roundId: round.id, ...cue }),
+                onError: (text) => { $('video-hint').textContent = text; },
+            }),
+        };
+    }
+    if (round.hidden && !video.hidden) video.player.pause();
+    video.hidden = round.hidden;
 }
 
 function sendAudio() {

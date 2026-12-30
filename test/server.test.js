@@ -212,3 +212,24 @@ test('Der Countdown schließt die Abgabe, auch nach einem Neustart', async (t) =
     assert.equal(ctx.app.state.game.round.answeringOpen, true);
     await until(() => ctx.app.state.game.round.answeringOpen === false);
 });
+
+test('Nur der Gamemaster steuert das Video', async (t) => {
+    const ctx = await setup(t);
+    const gm = await ctx.gm();
+    const anna = await ctx.player('Anna');
+    const seen = [];
+    anna.on('video', (cue) => seen.push(cue));
+    await gm.act('start', { question: { type: 'VIDEO_STREAM', video: 'https://youtu.be/dQw4w9WgXcQ' } });
+    await until(() => anna.state?.videoCue?.playing === true);
+    const roundId = anna.state.round.id;
+    assert.equal((await anna.act('video', { roundId, playing: false, position: 1 })).ok, false);
+    await gm.act('video', { roundId: 'alt', playing: false, position: 1 });
+    await gm.act('video', { roundId, playing: false, position: -1 });
+    await gm.act('video', { roundId, playing: false, position: 42 });
+    await until(() => seen.length > 0);
+    assert.deepEqual(seen, [{ playing: false, position: 42 }]);
+    const late = await ctx.player('Ben');
+    await until(() => late.state);
+    assert.deepEqual(late.state.videoCue, { playing: false, position: 42 });
+    assert.deepEqual(gm.gm.videoCue, { playing: false, position: 42 });
+});

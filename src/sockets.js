@@ -10,7 +10,8 @@ const PLAYER_ROOM = 'players';
 function attachSockets(io, { state, saver, media, auth }) {
     const codeAttempts = new AttemptLimiter(8, 60_000);
     const gmAttempts = new AttemptLimiter(10, 60_000);
-    let audio = null; // { playing, position, at }
+    // Der Gamemaster steuert Audio und Video für alle: { playing, position, at }
+    let cues = { audio: null, video: null };
     let countdown; // Timer, der die Abgabe schließt
 
     const allSockets = () => [...io.of('/').sockets.values()];
@@ -19,16 +20,27 @@ function attachSockets(io, { state, saver, media, auth }) {
         return new Set(allSockets().map((s) => s.data.player).filter(Boolean));
     }
 
-    const audioNow = () => audio && {
-        playing: audio.playing,
-        position: audio.position + (audio.playing ? (Date.now() - audio.at) / 1000 : 0),
+    const cueNow = (kind) => cues[kind] && {
+        playing: cues[kind].playing,
+        position: cues[kind].position + (cues[kind].playing ? (Date.now() - cues[kind].at) / 1000 : 0),
     };
+
+    const gmState = (connected) => ({ ...state.game.gmView(connected), videoCue: cueNow('video') });
+
+    function setCue(kind, source, { roundId, playing, position }) {
+        // Das Pause-Ereignis beim Wechsel der Frage gehört noch zur alten Datei.
+        if (roundId !== state.game.round.id || !source) return;
+        if (!Number.isFinite(position) || position < 0) return;
+        cues[kind] = { playing: Boolean(playing), position, at: Date.now() };
+        io.to(PLAYER_ROOM).emit(kind, cueNow(kind));
+    }
 
     function playerState(name, view) {
         const p = state.game.players.get(name);
         return {
             ...view,
-            audio: audioNow(),
+            audio: cueNow('audio'),
+            videoCue: cueNow('video'),
             you: { name, lives: p.lives, answer: p.answer, hasAnswered: p.hasAnswered, canAnswer: state.game.canAnswer(name) },
         };
     }
@@ -39,7 +51,7 @@ function attachSockets(io, { state, saver, media, auth }) {
         for (const s of allSockets()) {
             if (s.data.player && state.game.players.has(s.data.player)) s.emit('state', playerState(s.data.player, view));
         }
-        io.to(GM_ROOM).emit('gm:state', state.game.gmView(connected));
+        io.to(GM_ROOM).emit('gm:state', gmState(connected));
     }
 
     /** Stellt den Timer passend zum Spielstand, auch nach einem Neustart des Servers. */
@@ -82,7 +94,10 @@ function attachSockets(io, { state, saver, media, auth }) {
             const image = media.resolve(question.image);
             const sound = media.resolve(question.audio);
             state.game.startQuestion({ ...question, image, audio: sound });
-            audio = sound ? { playing: false, position: 0, at: Date.now() } : null;
+            cues = {
+                audio: sound ? { playing: false, position: 0, at: Date.now() } : null,
+                video: state.game.round.videoData ? { playing: true, position: 0, at: Date.now() } : null,
+            };
             changed();
             await media.keepOnly([image, sound]);
         },
@@ -97,7 +112,7 @@ function attachSockets(io, { state, saver, media, auth }) {
         placements({ placements }) { state.game.changePlacements(placements); changed(); },
         async finishRound() {
             if (!archiveRound()) throw new GameError('In dieser Runde gab es noch keine Frage.');
-            audio = null;
+            cues = { audio: null, video: null };
             changed();
             await media.keepOnly([]);
         },
@@ -116,20 +131,15 @@ function attachSockets(io, { state, saver, media, auth }) {
             archiveRound();
             saver.save(state.game);
             state.game = new Game();
-            audio = null;
+            cues = { audio: null, video: null };
             syncCountdown();
             saver.switchGame(state.game);
             endSession(() => true, 'new-game');
             broadcast();
             await media.keepOnly([]);
         },
-        audio({ roundId, playing, position }) {
-            // Das Pause-Ereignis beim Wechsel der Frage gehört noch zur alten Datei.
-            if (roundId !== state.game.round.id || !state.game.round.audio) return;
-            if (!Number.isFinite(position) || position < 0) return;
-            audio = { playing: Boolean(playing), position, at: Date.now() };
-            io.to(PLAYER_ROOM).emit('audio', audioNow());
-        },
+        audio(cue) { setCue('audio', state.game.round.audio, cue); },
+        video(cue) { setCue('video', state.game.round.videoData, cue); },
     };
 
     io.on('connection', (socket) => {
@@ -191,7 +201,7 @@ function attachSockets(io, { state, saver, media, auth }) {
             }
             socket.data.gm = true;
             socket.join(GM_ROOM);
-            socket.emit('gm:state', state.game.gmView(connectedNames()));
+            socket.emit('gm:state', gmState(connectedNames()));
             return { token: auth.token };
         });
 
