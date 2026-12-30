@@ -12,9 +12,12 @@ const MAX_LIVES = 5;
 const MAX_PLAYERS = 60;
 const MAX_OPTIONS = 12;
 const MAX_LIST = 20;
-const LIMITS = { name: 24, question: 500, option: 200, answer: 500, solution: 1000, url: 2000 };
+const MAX_SOLUTIONS = 50;
+const LIMITS = { name: 24, question: 500, option: 200, answer: 500, url: 2000 };
 
 const ANSWER_TYPES = ['TEXT', 'LIST', 'MC', 'SEQUENCE', 'ESTIMATE', 'MATCHING', 'PLAYER_VOTE'];
+/** Hier kann der Gamemaster nach der Auflösung Antworten als richtig markieren. */
+const MARK_TYPES = ['TEXT', 'LIST', 'MC', 'SEQUENCE', 'ESTIMATE', 'MATCHING'];
 /** Nur zum Anzeigen: keine Antworten, keine Auflösung, kein Archiv. */
 const PASSIVE_TYPES = ['INFO', 'VIDEO_STREAM'];
 /**
@@ -28,7 +31,8 @@ const DEFAULT_QUESTIONS = {
     MC: 'Wähle aus:',
     SEQUENCE: 'Bring in die richtige Reihenfolge:',
     MATCHING: 'Ordne zu:',
-    PLAYER_VOTE: 'Wer verliert ein Leben?',
+    PLAYER_VOTE: 'Wer soll ein Leben verlieren?',
+    ESTIMATE: 'Schätze:',
     OFFLINE_RESULTS: 'Ergebnisse',
     VIDEO_STREAM: 'Video',
 };
@@ -44,19 +48,22 @@ const emptyRound = () => ({
     shuffledRight: [],
     targetPlayers: [],
     powerVoter: [],
-    min: 0,
-    max: 100,
+    min: null, // Schätzen ohne Bereich: min und max bleiben leer
+    max: null,
     answerCount: 1,
     correctAnswer: null,
     image: null,
     audio: null,
     videoData: null, // YouTube-ID
+    link: null,
+    hidden: false, // Info oder Video versteckt: Die Spieler sehen den Wartebildschirm
     imageRevealed: false,
     textRevealed: true,
     answeringOpen: false,
     isInputBlocked: false,
     revealed: false,
     revealedAnswers: [], // einzeln aufgedeckte Spieler, zuletzt aufgedeckte am Ende
+    marks: {}, // Vom Gamemaster als richtig markiert: { Name: true } oder beim Aufzählen { Name: [Index, ...] }
     startTime: null,
     endTime: null,
 });
@@ -110,6 +117,13 @@ function youtubeId(value) {
     return /^[\w-]{11}$/.test(id || '') ? id : null;
 }
 
+function webLink(value) {
+    try {
+        const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(value) ? value : `https://${value}`);
+        return ['http:', 'https:'].includes(url.protocol) && url.hostname.includes('.') ? url.href : null;
+    } catch { return null; }
+}
+
 const newCode = () => String(crypto.randomInt(1000, 10000));
 
 function sameItems(a, b) {
@@ -127,6 +141,7 @@ class Game {
         this.round = emptyRound();
         this.history = [];
         this.roundNumber = 1;
+        this.started = false; // Bis zur ersten Frage werden die Spieler begrüßt
     }
 
     // --- Laden / Speichern -------------------------------------------------
@@ -148,9 +163,18 @@ class Game {
             const saved = data.currentRound?.[key];
             if (saved !== undefined && saved !== null) base[key] = saved;
         }
+        // Früher gab es bei Multiple Choice nur eine Antwort und beim Zuordnen durfte sich rechts etwas wiederholen.
+        if (base.type === 'MC') {
+            if (typeof base.correctAnswer === 'string') base.correctAnswer = [base.correctAnswer];
+            for (const p of game.players.values()) if (typeof p.answer === 'string') p.answer = [p.answer];
+        }
+        if (base.type === 'MATCHING' && base.shuffledRight.length !== base.pairs.length) {
+            base.shuffledRight = shuffle(base.pairs.map((p) => p.right));
+        }
         game.round = base;
         game.history = Array.isArray(data.sessionHistory) ? data.sessionHistory : [];
         game.roundNumber = data.globalRoundCounter || 1;
+        game.started = data.started ?? (game.roundNumber > 1 || game.history.length > 0 || base.type !== 'WAITING');
         return game;
     }
 
@@ -161,6 +185,7 @@ class Game {
             currentRound: this.round,
             sessionHistory: this.history,
             globalRoundCounter: this.roundNumber,
+            started: this.started,
         });
     }
 
@@ -206,6 +231,7 @@ class Game {
         }
         this.round.powerVoter = this.round.powerVoter.filter((n) => n !== name);
         this.round.revealedAnswers = this.round.revealedAnswers.filter((n) => n !== name);
+        delete this.round.marks[name];
     }
 
     verify(name, code) {
@@ -240,9 +266,12 @@ class Game {
 
     startQuestion(input) {
         const round = this.buildRound(input || {});
+        const placements = round.type === 'OFFLINE_RESULTS' ? this.checkPlacements(input.placements) : null;
         this.archiveQuestion();
         this.round = round;
+        this.started = true;
         for (const p of this.players.values()) this.clearAnswer(p);
+        if (placements) this.applyPlacements(placements);
     }
 
     buildRound(input) {
@@ -274,8 +303,10 @@ class Game {
             if (type === 'SEQUENCE') {
                 round.correctAnswer = options;
             } else {
-                const correct = cleanText(input.correctAnswer, LIMITS.option);
-                round.correctAnswer = options.includes(correct) ? correct : null;
+                const correct = (Array.isArray(input.correctAnswer) ? input.correctAnswer : [])
+                    .map((o) => cleanText(o, LIMITS.option));
+                const matching = options.filter((o) => correct.includes(o));
+                round.correctAnswer = matching.length ? matching : null;
             }
         } else if (type === 'MATCHING') {
             const pairs = (Array.isArray(input.pairs) ? input.pairs : [])
@@ -285,21 +316,25 @@ class Game {
             if (pairs.length < 2) throw new GameError('Gib mindestens zwei Paare an.');
             if (pairs.length > MAX_OPTIONS) throw new GameError(`Höchstens ${MAX_OPTIONS} Paare sind möglich.`);
             if (new Set(pairs.map((p) => p.left)).size !== pairs.length) throw new GameError('Links darf jeder Begriff nur einmal vorkommen.');
+            if (new Set(pairs.map((p) => p.right)).size !== pairs.length) throw new GameError('Rechts darf jeder Begriff nur einmal vorkommen.');
             if (pairs.some((p) => isReservedKey(p.left))) throw new GameError('Ein Begriff ist nicht erlaubt.');
             round.pairs = pairs;
-            round.shuffledRight = shuffle([...new Set(pairs.map((p) => p.right))]);
+            round.shuffledRight = shuffle(pairs.map((p) => p.right));
             round.correctAnswer = Object.fromEntries(pairs.map((p) => [p.left, p.right]));
         } else if (type === 'ESTIMATE') {
             const min = cleanNumber(input.min);
             const max = cleanNumber(input.max);
-            if (min === null || max === null) throw new GameError('Gib Minimum und Maximum als Zahl an.');
-            if (min >= max) throw new GameError('Das Minimum muss kleiner als das Maximum sein.');
+            const ranged = hasValue(input.min) || hasValue(input.max);
+            if (ranged && (min === null || max === null)) {
+                throw new GameError('Gib Minimum und Maximum als Zahl an oder lass beide Felder leer.');
+            }
+            if (ranged && min >= max) throw new GameError('Das Minimum muss kleiner als das Maximum sein.');
             round.min = min;
             round.max = max;
             if (hasValue(input.correctAnswer)) {
                 round.correctAnswer = cleanNumber(input.correctAnswer);
                 if (round.correctAnswer === null) throw new GameError('Die Lösung muss eine Zahl sein.');
-                if (round.correctAnswer < min || round.correctAnswer > max) {
+                if (ranged && (round.correctAnswer < min || round.correctAnswer > max)) {
                     throw new GameError('Die Lösung liegt außerhalb des Bereichs.');
                 }
             }
@@ -311,17 +346,23 @@ class Game {
                 throw new GameError(`Die Anzahl muss zwischen 1 und ${MAX_LIST} liegen.`);
             }
             round.answerCount = count;
-            round.correctAnswer = cleanText(input.correctAnswer, LIMITS.solution) || null;
+            const solutions = [...new Set((Array.isArray(input.correctAnswer) ? input.correctAnswer : [])
+                .map((s) => cleanText(s, LIMITS.option)).filter(Boolean))];
+            if (solutions.length > MAX_SOLUTIONS) throw new GameError(`Höchstens ${MAX_SOLUTIONS} Lösungen sind möglich.`);
+            round.correctAnswer = solutions.length ? solutions : null;
         } else if (type === 'VIDEO_STREAM') {
             round.videoData = youtubeId(cleanText(input.video, LIMITS.url));
             if (!round.videoData) throw new GameError('Das ist kein gültiger YouTube-Link.');
+        } else if (type === 'INFO') {
+            const link = cleanText(input.link, LIMITS.url);
+            round.link = link ? webLink(link) : null;
+            if (link && !round.link) throw new GameError('Das ist kein gültiger Link.');
         } else if (type === 'PLAYER_VOTE') {
             round.powerVoter = [...new Set(known(input.powerVoter))];
         }
 
         if (!round.question) {
-            if (type === 'ESTIMATE') round.question = `Schätze zwischen ${round.min} und ${round.max}:`;
-            else if (type === 'PLAYER_VOTE' && round.targetPlayers.length) round.question = 'Stechen: Wer verliert ein Leben?';
+            if (type === 'ESTIMATE' && round.min !== null) round.question = `Schätze zwischen ${round.min} und ${round.max}:`;
             else if (type === 'LIST') round.question = `Nenne ${round.answerCount} Dinge:`;
             else if (DEFAULT_QUESTIONS[type]) round.question = DEFAULT_QUESTIONS[type];
             else throw new GameError('Gib einen Text ein.');
@@ -344,14 +385,19 @@ class Game {
         const invalid = new GameError('Diese Antwort ist ungültig.');
         switch (round.type) {
             case 'MC':
-                if (!round.options.includes(answer)) throw invalid;
-                return answer;
+                if (!Array.isArray(answer) || answer.some((a) => !round.options.includes(a))) throw invalid;
+                if (!answer.length) throw new GameError('Wähle mindestens eine Antwort aus.');
+                return round.options.filter((o) => answer.includes(o));
             case 'SEQUENCE':
                 if (!Array.isArray(answer) || !sameItems(answer, round.options)) throw invalid;
                 return [...answer];
             case 'ESTIMATE': {
                 const n = cleanNumber(answer);
                 if (n === null) throw new GameError('Gib eine Zahl ein.');
+                if (round.min === null) {
+                    if (!Number.isSafeInteger(n)) throw new GameError('Gib eine ganze Zahl ein.');
+                    return n;
+                }
                 if (n < round.min || n > round.max) {
                     throw new GameError(`Die Zahl muss zwischen ${round.min} und ${round.max} liegen.`);
                 }
@@ -359,11 +405,11 @@ class Game {
             }
             case 'MATCHING': {
                 if (!answer || typeof answer !== 'object') throw invalid;
-                return Object.fromEntries(round.pairs.map(({ left }) => {
-                    const right = Object.hasOwn(answer, left) ? answer[left] : null;
-                    if (!round.pairs.some((p) => p.right === right)) throw new GameError('Ordne erst alles zu.');
-                    return [left, right];
-                }));
+                const matched = round.pairs.map(({ left }) => [left, Object.hasOwn(answer, left) ? answer[left] : null]);
+                if (!sameItems(matched.map(([, right]) => right), round.shuffledRight)) {
+                    throw new GameError('Ordne jeden Begriff genau einmal zu.');
+                }
+                return Object.fromEntries(matched);
             }
             case 'TEXT': {
                 const text = cleanText(answer, LIMITS.answer);
@@ -378,7 +424,6 @@ class Game {
             }
             case 'PLAYER_VOTE': {
                 const target = this.players.get(answer);
-                if (answer === name) throw new GameError('Du kannst nicht für dich selbst stimmen.');
                 if (!target || !target.isVerified || target.lives <= 0) throw invalid;
                 if (round.targetPlayers.length && !round.targetPlayers.includes(answer)) {
                     throw new GameError('Dieser Kandidat steht nicht im Stechen.');
@@ -390,15 +435,28 @@ class Game {
         }
     }
 
-    setOfflineResults(results) {
-        if (this.round.type !== 'OFFLINE_RESULTS') throw new GameError('Gerade werden keine Ergebnisse eingetragen.');
-        for (const [name, value] of Object.entries(results || {})) {
-            const p = this.players.get(name);
-            if (!p) continue;
-            const text = cleanText(value, LIMITS.answer);
-            p.answer = text || null;
-            p.hasAnswered = Boolean(text);
+    /** Platzierungen aus einem Spiel außerhalb der Seite. Gleiche Plätze sind erlaubt, leere Felder nehmen nicht teil. */
+    checkPlacements(input) {
+        const placements = Object.entries(input || {})
+            .filter(([name, value]) => this.players.get(name)?.isVerified && hasValue(cleanText(value, 10)))
+            .map(([name, value]) => [name, cleanNumber(value)]);
+        if (!placements.length) throw new GameError('Trag mindestens eine Platzierung ein.');
+        if (placements.some(([, n]) => !Number.isInteger(n) || n < 1 || n > MAX_PLAYERS)) {
+            throw new GameError(`Platzierungen sind ganze Zahlen von 1 bis ${MAX_PLAYERS}.`);
         }
+        return placements;
+    }
+
+    /** Eine reine Anzeige: Sie ist sofort für alle sichtbar. */
+    applyPlacements(placements) {
+        for (const p of this.players.values()) this.clearAnswer(p);
+        for (const [name, n] of placements) Object.assign(this.players.get(name), { answer: n, hasAnswered: true });
+        this.round.revealed = true;
+    }
+
+    changePlacements(input) {
+        if (this.round.type !== 'OFFLINE_RESULTS') throw new GameError('Gerade werden keine Ergebnisse gezeigt.');
+        this.applyPlacements(this.checkPlacements(input));
     }
 
     requireQuestion() {
@@ -433,11 +491,40 @@ class Game {
         if (!this.round.revealedAnswers.includes(name)) this.round.revealedAnswers.push(name);
     }
 
-    /** Zeigt oder verbirgt Bild und Fragetext oder sperrt die Eingabe. */
-    setDisplay({ image, text, blocked }) {
+    /** Deckt alle Antworten auf, die Lösung bleibt geheim. */
+    revealAnswers() {
+        this.requireQuestion();
+        if (this.round.answeringOpen) throw new GameError('Schließe zuerst die Abgabe.');
+        const answered = [...this.players].filter(([, p]) => p.hasAnswered).map(([name]) => name);
+        if (!answered.length) throw new GameError('Es gibt keine Antworten.');
+        this.round.revealedAnswers = [...new Set([...this.round.revealedAnswers, ...answered])];
+    }
+
+    /** Markiert eine Antwort als richtig, beim Aufzählen den einzelnen Eintrag. */
+    setMark(name, { item, correct }) {
+        const { round } = this;
+        if (!MARK_TYPES.includes(round.type) || !round.revealed) throw new GameError('Löse die Frage zuerst auf.');
+        const p = this.players.get(name);
+        if (!p?.hasAnswered) throw new GameError('Dieser Kandidat hat nicht geantwortet.');
+        if (round.type !== 'LIST') {
+            if (correct) round.marks[name] = true;
+            else delete round.marks[name];
+            return;
+        }
+        if (!Number.isInteger(item) || item < 0 || item >= p.answer.length) throw new GameError('Diesen Eintrag gibt es nicht.');
+        const items = new Set(Object.hasOwn(round.marks, name) ? round.marks[name] : []);
+        if (correct) items.add(item);
+        else items.delete(item);
+        if (items.size) round.marks[name] = [...items].sort((a, b) => a - b);
+        else delete round.marks[name];
+    }
+
+    /** Zeigt oder verbirgt Bild, Fragetext oder die ganze Info und sperrt die Eingabe. */
+    setDisplay({ image, text, blocked, hidden }) {
         if (typeof image === 'boolean') this.round.imageRevealed = image;
         if (typeof text === 'boolean') this.round.textRevealed = text;
         if (typeof blocked === 'boolean') this.round.isInputBlocked = blocked;
+        if (typeof hidden === 'boolean' && PASSIVE_TYPES.includes(this.round.type)) this.round.hidden = hidden;
     }
 
     archiveQuestion() {
@@ -448,7 +535,13 @@ class Game {
             if (p.hasAnswered && hasValue(p.answer)) answers[name] = p.answer;
         }
         this.history.push({
-            question: round.question, type: round.type, correctAnswer: round.correctAnswer, answers,
+            question: round.question,
+            type: round.type,
+            correctAnswer: round.correctAnswer,
+            answers,
+            marks: round.marks,
+            answerCount: round.answerCount,
+            revealed: round.revealed,
         });
     }
 
@@ -494,10 +587,11 @@ class Game {
         return {
             gameId: this.id,
             roundNumber: this.roundNumber,
+            started: this.started,
             round: {
                 id: round.id,
                 type: round.type,
-                question: round.textRevealed ? round.question : null,
+                question: round.textRevealed && !round.hidden ? round.question : null,
                 options: round.options,
                 answerCount: round.answerCount,
                 lefts: round.pairs.map((p) => p.left),
@@ -505,16 +599,19 @@ class Game {
                 targetPlayers: round.targetPlayers,
                 min: round.min,
                 max: round.max,
-                image: round.imageRevealed ? round.image : null,
-                hasHiddenImage: Boolean(round.image && !round.imageRevealed),
-                video: round.videoData,
-                audio: round.audio,
+                image: round.imageRevealed && !round.hidden ? round.image : null,
+                hasHiddenImage: Boolean(round.image && !round.imageRevealed && !round.hidden),
+                video: round.hidden ? null : round.videoData,
+                audio: round.hidden ? null : round.audio,
+                link: round.hidden ? null : round.link,
+                hidden: round.hidden,
                 answeringOpen: round.answeringOpen,
                 isInputBlocked: round.isInputBlocked,
                 revealed: shown,
                 revealedAnswers: round.revealedAnswers,
                 elapsed: round.startTime ? Math.max(0, (round.endTime ?? Date.now()) - round.startTime) : null,
                 correctAnswer: shown ? round.correctAnswer : null,
+                marks: shown ? round.marks : {},
                 tally: anyShown && isVote ? this.tally() : null,
             },
             players: [...this.players].filter(([, p]) => p.isVerified).map(([name, p]) => ({
@@ -526,7 +623,10 @@ class Game {
                 answer: !isVote && this.isAnswerShown(name) ? p.answer : null,
             })),
             history: this.history.filter((q) => q.type !== 'PLAYER_VOTE')
-                .map(({ question, type, answers }) => ({ question, type, answers })),
+                .map(({ question, type, answers, correctAnswer, marks = {}, answerCount = null, revealed = false }) => ({
+                    // Was nie aufgelöst wurde, bleibt auch beim Voting geheim.
+                    question, type, answers, marks, answerCount, correctAnswer: revealed ? correctAnswer : null,
+                })),
         };
     }
 
@@ -536,6 +636,9 @@ class Game {
             ...view.round,
             question: this.round.question,
             image: this.round.image,
+            video: this.round.videoData,
+            audio: this.round.audio,
+            link: this.round.link,
             imageRevealed: this.round.imageRevealed,
             textRevealed: this.round.textRevealed,
             correctAnswer: this.round.correctAnswer,

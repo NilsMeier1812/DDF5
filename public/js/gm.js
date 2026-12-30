@@ -1,5 +1,5 @@
 import {
-    $, h, cls, hasValue, store, hearts, formatAnswer, solutionBoard, answerCards, tallyList, toast, confirmDialog, timer, connect, TYPE_LABELS,
+    $, h, cls, hasValue, store, hearts, solutionBoard, answerCards, pastQuestion, tallyList, toast, confirmDialog, timer, connect, TYPE_LABELS,
 } from './common.js';
 
 const TOKEN_KEY = 'ddf5-gm-token';
@@ -58,7 +58,9 @@ function update(el, data, build) {
     const key = JSON.stringify(data);
     if (el.dataset.key === key) return;
     el.dataset.key = key;
+    const focused = el.contains(document.activeElement) && document.activeElement.dataset.focus;
     el.replaceChildren(...[build()].flat().filter(Boolean));
+    if (focused) [...el.querySelectorAll('[data-focus]')].find((e) => e.dataset.focus === focused)?.focus();
 }
 
 function render() {
@@ -82,8 +84,7 @@ function render() {
     renderMedia(round);
     renderDisplay(round);
     showTime(round);
-    renderPlayers(verified, pending);
-    renderOffline(round, verified);
+    renderPlayers(verified, pending, round);
 
     const eligible = players.filter((p) => p.canAnswer);
     const answered = eligible.filter((p) => p.hasAnswered).length;
@@ -94,40 +95,48 @@ function render() {
 }
 
 function renderControls(round) {
-    const { type, answeringOpen, revealed } = round;
+    const { type, answeringOpen, revealed, revealedAnswers } = round;
     const running = !isPassive(type) && !revealed;
-    update($('controls'), [type, answeringOpen, revealed], () => [
+    // Beim Voting gibt es keine Lösung, dort deckt schon „Auflösen“ alles auf.
+    const canShowAll = running && !answeringOpen && type !== 'PLAYER_VOTE'
+        && state.players.some((p) => p.hasAnswered && !revealedAnswers.includes(p.name));
+    update($('controls'), [type, answeringOpen, revealed, canShowAll], () => [
         running && answeringOpen && button('Abgabe schließen', () => act('close'), 'primary'),
-        running && !answeringOpen && type !== 'OFFLINE_RESULTS' && button('Abgabe wieder öffnen', () => act('reopen')),
-        running && !answeringOpen && button('Auflösen', reveal, 'primary'),
+        running && !answeringOpen && button('Abgabe wieder öffnen', () => act('reopen')),
+        canShowAll && button('Alle Antworten aufdecken', () => act('revealAnswers')),
+        running && !answeringOpen && button('Auflösen', () => act('reveal'), 'primary'),
+        type === 'OFFLINE_RESULTS' && button('Platzierungen ändern', editPlacements),
         type !== 'WAITING' && button('+ Erstellen', openComposer, running ? '' : 'primary'),
     ]);
 }
 
 function renderDisplay(round) {
-    const { image, imageRevealed, textRevealed, answeringOpen, isInputBlocked } = round;
-    update($('display'), [image, imageRevealed, textRevealed, answeringOpen, isInputBlocked], () => [
+    const { image, imageRevealed, textRevealed, answeringOpen, isInputBlocked, type, hidden } = round;
+    const passive = { VIDEO_STREAM: 'Video', INFO: 'Info' }[type];
+    update($('display'), [image, imageRevealed, textRevealed, answeringOpen, isInputBlocked, type, hidden], () => [
+        passive && button(hidden ? `${passive} wieder zeigen` : `${passive} verstecken`, () => act('display', { hidden: !hidden }), 'primary'),
+        hidden && h('span', { class: 'muted' }, 'Die Kandidaten sehen gerade den Wartebildschirm.'),
         image && button(imageRevealed ? 'Bild verbergen' : 'Bild zeigen', () => act('display', { image: !imageRevealed }), !imageRevealed && 'primary'),
         (image || !textRevealed) && button(textRevealed ? 'Text verbergen' : 'Text zeigen', () => act('display', { text: !textRevealed })),
         answeringOpen && button(isInputBlocked ? 'Eingabe freigeben' : 'Eingabe sperren', () => act('display', { blocked: !isInputBlocked })),
     ]);
 }
 
-function renderPlayers(verified, pending) {
+function renderPlayers(verified, pending, round) {
+    const answered = (p) => p.hasAnswered && round.type !== 'OFFLINE_RESULTS';
+    const asked = (p) => round.answeringOpen && p.canAnswer;
     $('pending-section').hidden = !pending.length;
     update($('pending'), pending.map((p) => [p.name, p.code]), () => pending.map((p) => h('li', { class: 'person pending' },
         h('div', {}, h('h3', {}, p.name), h('span', { class: 'code' }, p.code)), removeButton(p.name))));
 
-    const focused = document.activeElement?.dataset?.focus;
-    update($('players'), verified.map((p) => [p.name, p.code, p.lives, p.hasAnswered, p.connected]), () => (verified.length
-        ? verified.map((p) => h('li', { class: cls('person', p.hasAnswered && 'answered', p.lives <= 0 && 'out', !p.connected && 'away') },
+    update($('players'), verified.map((p) => [p.name, p.code, p.lives, answered(p), asked(p), p.connected]), () => (verified.length
+        ? verified.map((p) => h('li', { class: cls('person', asked(p) && (answered(p) ? 'answered' : 'missing'), p.lives <= 0 && 'out', !p.connected && 'away') },
             h('h3', { title: p.name }, p.name), h('span', { class: 'code' }, p.code),
             h('div', { class: 'stepper' },
                 lifeButton(p.name, -1, p.lives <= 0), hearts(p.lives), lifeButton(p.name, 1, p.lives >= 5)),
             removeButton(p.name),
-            h('small', {}, p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : p.hasAnswered ? 'Hat geantwortet' : '')))
+            h('small', {}, p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered(p) ? 'Hat geantwortet' : '')))
         : h('li', { class: 'muted' }, 'Noch niemand dabei. Schick den Einladungslink herum.')));
-    if (focused) [...document.querySelectorAll('[data-focus]')].find((el) => el.dataset.focus === focused)?.focus();
 }
 
 function lifeButton(name, amount, disabled) {
@@ -149,21 +158,25 @@ function removeButton(name) {
 
 function renderResults(round, players) {
     const box = $('results');
-    if (isPassive(round.type) || (round.type === 'OFFLINE_RESULTS' && !round.revealed)) {
+    const solution = round.revealed ? round.correctAnswer : null;
+    update($('solution-area'), [round.id, solution], () => solutionBoard(solution, round.type));
+    if (isPassive(round.type)) {
         update(box, null, () => null);
         return;
     }
-    update(box, [round.id, round.revealed, round.answeringOpen, round.revealedAnswers, round.tally, players.map((p) => [p.name, p.answer])], () => {
-        const solution = round.revealed ? round.correctAnswer : null;
+    update(box, [round.id, round.revealed, round.answeringOpen, round.revealedAnswers, round.marks, round.tally, players.map((p) => [p.name, p.answer])], () => {
         const anyAnswer = players.some((p) => hasValue(p.answer));
         return [
-            solutionBoard(solution, round.type),
             !round.revealed && hasValue(round.correctAnswer) && h('p', { class: 'muted' }, 'Die Lösung ist hinterlegt und erscheint beim Auflösen.'),
             round.tally && tallyList(round.tally, (name) => (
                 round.revealed && button('Leben abziehen', () => act('lives', { name, amount: -1 })))),
             (anyAnswer || round.revealed) && answerCards(players, {
                 type: round.type,
                 solution,
+                marks: round.marks,
+                total: round.answerCount,
+                onMark: round.revealed && !['PLAYER_VOTE', 'OFFLINE_RESULTS'].includes(round.type)
+                    ? (name, mark) => act('mark', { name, ...mark }) : null,
                 powerVoter: round.powerVoter,
                 order: round.revealedAnswers,
                 extra: (name) => !round.answeringOpen && !round.revealed && (round.revealedAnswers.includes(name)
@@ -176,10 +189,8 @@ function renderResults(round, players) {
 
 function renderHistory() {
     $('history').hidden = !state.history.length;
-    update($('history-list'), state.history, () => state.history.map((q) => h('div', {},
-        h('dt', {}, `${q.question} (${TYPE_LABELS[q.type]})`),
-        h('dd', {}, hasValue(q.correctAnswer) ? `Lösung: ${formatAnswer(q.correctAnswer, q.type)}` : 'Ohne Lösung',
-            h('details', {}, h('summary', {}, 'Antworten'), answerCards(Object.entries(q.answers).map(([name, answer]) => ({ name, answer })), { type: q.type, solution: q.correctAnswer }))))));
+    update($('history-list'), state.history, () => state.history.map((q) => h('details', {},
+        h('summary', {}, h('strong', {}, q.question), h('span', { class: 'muted' }, TYPE_LABELS[q.type])), pastQuestion(q, 'h3'))));
 }
 
 // --- Medien ------------------------------------------------------------------
@@ -192,6 +203,9 @@ function renderMedia(round) {
 
     $('video').hidden = !round.video;
     if (round.video) $('video').href = `https://www.youtube.com/watch?v=${round.video}`;
+
+    $('link').hidden = !round.link;
+    if (round.link) { $('link').href = round.link; $('link').textContent = round.link; }
 
     audio.hidden = !round.audio;
     if (audio.dataset.round === round.id) return;
@@ -206,33 +220,7 @@ function sendAudio() {
 }
 for (const event of ['play', 'pause', 'seeked']) audio.addEventListener(event, sendAudio);
 
-// --- Externe Ergebnisse ------------------------------------------------------
-
-function renderOffline(round, players) {
-    const active = round.type === 'OFFLINE_RESULTS' && !round.revealed;
-    $('offline').hidden = !active;
-    if (!active) return;
-    // Bereits Getipptes übernehmen, wenn jemand dazukommt.
-    const typed = $('offline-inputs').dataset.round === round.id ? offlineResults() : {};
-    $('offline-inputs').dataset.round = round.id;
-    update($('offline-inputs'), [round.id, players.map((p) => p.name)], () => players.map((p) => h('label', { class: 'field' }, p.name,
-        h('input', { 'data-player': p.name, maxlength: 500, autocomplete: 'off', value: (Object.hasOwn(typed, p.name) ? typed[p.name] : p.answer) ?? '' }))));
-}
-
-function offlineResults() {
-    return Object.fromEntries([...$('offline-inputs').querySelectorAll('input')].map((i) => [i.dataset.player, i.value]));
-}
-
-$('offline').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if ((await act('results', { results: offlineResults() })).ok) toast('Zwischenstand gespeichert.');
-});
-
 // --- Aktionen ----------------------------------------------------------------
-
-function reveal() {
-    act('reveal', state.round.type === 'OFFLINE_RESULTS' ? { results: offlineResults() } : {});
-}
 
 $('finish-round').addEventListener('click', async () => {
     if (await confirmDialog({
@@ -282,24 +270,25 @@ const removeRow = (row, list, min) => h('button', {
     onclick: () => (list.children.length > min ? row().remove() : toast(`Mindestens ${min} Einträge sind nötig.`, { bad: true })),
 }, '×');
 
-function rowList(legend, count, buildRow, addLabel) {
+function rowList(legend, count, buildRow, addLabel, max = 12) {
     const list = h('div', { class: 'option-list' });
     const add = () => { const row = buildRow(list); list.append(row); return row; };
     for (let i = 0; i < count; i++) add();
-    return h('fieldset', {}, h('legend', {}, legend), list,
-        h('div', {}, button(addLabel, () => {
-            if (list.children.length >= 12) toast('Mehr als 12 Einträge gehen nicht.', { bad: true });
-            else add().querySelector('input').focus();
-        })));
+    const addMore = () => {
+        if (list.children.length >= max) toast(`Mehr als ${max} Einträge gehen nicht.`, { bad: true });
+        else add().querySelector('input').focus();
+    };
+    list.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input:not([type=checkbox])')) addMore(); });
+    return h('fieldset', {}, h('legend', {}, legend), list, h('div', {}, button(addLabel, addMore)));
 }
 
 const textInput = (label, props = {}) => h('input', { 'aria-label': label, placeholder: label, maxlength: 200, autocomplete: 'off', ...props });
 const labelled = (label, props) => h('label', { class: 'field' }, label, h('input', { autocomplete: 'off', ...props }));
 
 const fields = {
-    MC: () => rowList('Antworten', 4, (list) => {
+    MC: () => rowList('Antworten, auch mehrere dürfen richtig sein', 4, (list) => {
         const row = h('div', { class: 'option-row' }, textInput('Antwort', { 'data-option': true }),
-            h('label', { class: 'correct' }, h('input', { type: 'radio', name: 'correct' }), 'Richtig'), removeRow(() => row, list, 2));
+            h('label', { class: 'correct' }, h('input', { type: 'checkbox', name: 'correct' }), 'Richtig'), removeRow(() => row, list, 2));
         return row;
     }, 'Antwort hinzufügen'),
     SEQUENCE: () => rowList('Einträge in der richtigen Reihenfolge', 3, (list) => {
@@ -311,24 +300,32 @@ const fields = {
         return row;
     }, 'Paar hinzufügen'),
     ESTIMATE: () => h('div', { class: 'offline-grid' },
-        labelled('Minimum', { id: 'q-min', inputmode: 'decimal' }), labelled('Maximum', { id: 'q-max', inputmode: 'decimal' }),
-        labelled('Lösung (optional)', { id: 'q-solution', inputmode: 'decimal' })),
+        labelled('Minimum (optional)', { id: 'q-min', inputmode: 'decimal' }), labelled('Maximum (optional)', { id: 'q-max', inputmode: 'decimal' }),
+        labelled('Lösung (optional)', { id: 'q-solution', inputmode: 'decimal' }),
+        h('p', { class: 'muted wide' }, 'Ohne Minimum und Maximum gibt es keinen Regler, sondern nur ein Feld für ganze Zahlen.')),
     TEXT: () => labelled('Musterlösung (optional)', { id: 'q-solution', maxlength: 500 }),
     LIST: () => h('div', { class: 'stack' },
         labelled('Wie viele Antworten?', { id: 'q-count', type: 'number', min: 1, max: 20, value: 5 }),
-        h('label', { class: 'field' }, 'Musterlösung (optional)', h('textarea', { id: 'q-solution', maxlength: 1000, rows: 2 }))),
-    INFO: () => h('p', { class: 'muted' }, 'Die Kandidaten sehen nur den Text und deine Medien.'),
+        rowList('Musterlösung (optional), gern mehr als verlangt', 3, (list) => {
+            const row = h('div', { class: 'option-row plain' }, textInput('Mögliche Antwort', { 'data-option': true }), removeRow(() => row, list, 1));
+            return row;
+        }, 'Lösung hinzufügen', 50)),
+    INFO: () => labelled('Link (optional, öffnet sich in einem neuen Tab)', { id: 'q-link', inputmode: 'url', maxlength: 2000, placeholder: 'https://' }),
     VIDEO_STREAM: () => labelled('YouTube-Link', { id: 'q-video', inputmode: 'url', placeholder: 'https://www.youtube.com/watch?v=…' }),
     PLAYER_VOTE: () => null,
-    OFFLINE_RESULTS: () => h('p', { class: 'muted' }, 'Die Kandidaten warten, während du die Ergebnisse einträgst. Beim Auflösen sehen sie alle.'),
+    OFFLINE_RESULTS: () => h('fieldset', {}, h('legend', {}, 'Platzierungen'),
+        h('p', { class: 'muted' }, 'Gleiche Plätze sind möglich. Wer nicht mitgespielt hat, bleibt leer.'),
+        h('div', { class: 'offline-grid' }, state.players.filter((p) => p.isVerified && (p.lives > 0 || editing)).map((p) => labelled(p.name, {
+            'data-player': p.name, type: 'number', min: 1, max: 60, inputmode: 'numeric', placeholder: 'Platz', value: editing ? p.answer ?? '' : '',
+        })))),
 };
 
 const requiresText = ['TEXT', 'INFO'];
 
 const groups = {
-    question: { title: 'Frage stellen', text: 'Antworten sammeln und auflösen', types: ['TEXT', 'SEQUENCE', 'LIST', 'ESTIMATE', 'MATCHING', 'MC'] },
-    vote: { title: 'Voting', text: 'Wer verliert ein Leben?', types: ['PLAYER_VOTE'] },
-    other: { title: 'Sonstiges', text: 'Infos, Videos und Ergebnisse', types: ['INFO', 'VIDEO_STREAM', 'OFFLINE_RESULTS'] },
+    question: { title: 'Frage stellen', types: ['TEXT', 'SEQUENCE', 'LIST', 'ESTIMATE', 'MATCHING', 'MC'] },
+    vote: { title: 'Voting', types: ['PLAYER_VOTE'] },
+    other: { title: 'Sonstiges', types: ['INFO', 'VIDEO_STREAM', 'OFFLINE_RESULTS'] },
 };
 const formats = {
     TEXT: ['Textantwort', 'Freie Antwort eintippen'],
@@ -336,19 +333,21 @@ const formats = {
     LIST: ['Aufzählen', 'Mehrere Antworten nennen'],
     ESTIMATE: ['Schätzen', 'Eine Zahl möglichst genau treffen'],
     MATCHING: ['Zuordnen', 'Zusammengehörige Paare finden'],
-    MC: ['Multiple Choice', 'Eine Antwort auswählen'],
+    MC: ['Multiple Choice', 'Eine oder mehrere Antworten auswählen'],
     PLAYER_VOTE: ['Voting', ''],
-    INFO: ['Infos und Regeln', 'Text oder Bild für alle zeigen'],
+    INFO: ['Infos und Regeln', 'Text, Bild oder Link für alle zeigen'],
     VIDEO_STREAM: ['YouTube-Video', 'Video bei allen abspielen'],
-    OFFLINE_RESULTS: ['Ergebnisse eintragen', 'Punkte aus einem Spiel außerhalb der Seite'],
+    OFFLINE_RESULTS: ['Ergebnisse eintragen', 'Platzierungen aus einem Spiel außerhalb der Seite'],
 };
 const targetHints = {
     ESTIMATE: 'Wähle zwei Kandidaten, die gegeneinander schätzen. Ohne Auswahl schätzen alle.',
     PLAYER_VOTE: 'Wähle die beiden Kandidaten, zwischen denen alle entscheiden. Ohne Auswahl sind alle wählbar.',
 };
+const VOTE_TEXT = 'Wer soll ein Leben verlieren?';
 let composeType = null;
+let editing = false; // Platzierungen der laufenden Anzeige ändern statt etwas Neues starten
 
-const tile = (title, text, onclick) => h('button', { type: 'button', class: 'tile', onclick }, h('strong', {}, title), h('span', {}, text));
+const tile = (title, text, onclick) => h('button', { type: 'button', class: 'tile', onclick }, h('strong', {}, title), text && h('span', {}, text));
 
 function showPicker(title, tiles, onBack) {
     $('picker').hidden = false;
@@ -361,7 +360,7 @@ function showPicker(title, tiles, onBack) {
 }
 
 function pickGroup() {
-    showPicker('Was möchtest du erstellen?', Object.values(groups).map((g) => tile(g.title, g.text, () => pickFormat(g))));
+    showPicker('Was möchtest du erstellen?', Object.values(groups).map((g) => tile(g.title, '', () => pickFormat(g))));
 }
 
 function pickFormat(group) {
@@ -372,8 +371,12 @@ function pickFormat(group) {
 
 function compose(type, onBack) {
     // Wer zurückgeht und dasselbe Format wählt, behält seine Eingaben.
-    if (type !== composeType || !$('q-fields').hasChildNodes()) $('q-fields').replaceChildren(...[fields[type]()].filter(Boolean));
+    if (type !== composeType || type === 'OFFLINE_RESULTS' || !$('q-fields').hasChildNodes()) $('q-fields').replaceChildren(...[fields[type]()].filter(Boolean));
     composeType = type;
+    if (type === 'PLAYER_VOTE') $('q-text').value ||= VOTE_TEXT;
+    else if ($('q-text').value === VOTE_TEXT) $('q-text').value = '';
+    for (const el of [$('q-text').closest('.field'), $('q-media'), $('composer-back')]) el.hidden = editing;
+    $('composer-start').textContent = editing ? 'Speichern' : 'Starten';
     $('picker').hidden = true;
     $('composer-form').hidden = false;
     $('composer-title').textContent = formats[type][0];
@@ -384,10 +387,17 @@ function compose(type, onBack) {
     $('power-voters').hidden = type !== 'PLAYER_VOTE' || !anyone;
     $('q-targets').hidden = !targetHints[type] || !anyone;
     $('target-hint').textContent = targetHints[type] || '';
-    $('q-text').focus();
+    (editing ? $('q-fields').querySelector('input') : $('q-text')).focus();
+}
+
+function editPlacements() {
+    editing = true;
+    $('composer').showModal();
+    compose('OFFLINE_RESULTS');
 }
 
 function openComposer() {
+    editing = false;
     const alive = state.players.filter((p) => p.isVerified && p.lives > 0);
     for (const id of ['target-list', 'power-list']) {
         const checked = new Set(selected(id));
@@ -417,21 +427,28 @@ async function mediaRef(kind) {
     return data.url;
 }
 
+const placements = () => Object.fromEntries([...$('q-fields').querySelectorAll('[data-player]')].map((i) => [i.dataset.player, i.value]));
+
 function readQuestion() {
     const type = composeType;
     const question = { type, question: value('q-text') };
     if (targetHints[type]) question.targetPlayers = selected('target-list');
     const texts = (selector) => [...$('q-fields').querySelectorAll(selector)].map((i) => i.value.trim());
     if (type === 'MC' || type === 'SEQUENCE') question.options = texts('[data-option]').filter(Boolean);
-    if (type === 'MC') question.correctAnswer = $('q-fields').querySelector('[name=correct]:checked')?.closest('.option-row').querySelector('[data-option]').value.trim() || null;
+    if (type === 'MC') {
+        question.correctAnswer = [...$('q-fields').querySelectorAll('[name=correct]:checked')]
+            .map((box) => box.closest('.option-row').querySelector('[data-option]').value.trim());
+    }
     if (type === 'MATCHING') {
         const rights = texts('[data-right]');
         question.pairs = texts('[data-left]').map((left, i) => ({ left, right: rights[i] }));
     }
     if (type === 'ESTIMATE') Object.assign(question, { min: value('q-min'), max: value('q-max') });
-    if (type === 'LIST') question.answerCount = value('q-count');
+    if (type === 'LIST') Object.assign(question, { answerCount: value('q-count'), correctAnswer: texts('[data-option]') });
+    if (type === 'INFO') question.link = value('q-link');
+    if (type === 'OFFLINE_RESULTS') question.placements = placements();
     if (type === 'VIDEO_STREAM') question.video = value('q-video');
-    if (['ESTIMATE', 'TEXT', 'LIST'].includes(type)) question.correctAnswer = value('q-solution');
+    if (['ESTIMATE', 'TEXT'].includes(type)) question.correctAnswer = value('q-solution');
     if (type === 'PLAYER_VOTE') question.powerVoter = selected('power-list');
     return question;
 }
@@ -448,11 +465,17 @@ $('composer-form').addEventListener('submit', async (event) => {
     start.disabled = true;
     $('composer-error').textContent = '';
     try {
-        const question = readQuestion();
-        [question.image, question.audio] = [await mediaRef('image'), await mediaRef('audio')];
-        const res = await request('gm:action', { type: 'start', question });
+        let res;
+        if (editing) {
+            res = await request('gm:action', { type: 'placements', placements: placements() });
+        } else {
+            const question = readQuestion();
+            [question.image, question.audio] = [await mediaRef('image'), await mediaRef('audio')];
+            res = await request('gm:action', { type: 'start', question });
+        }
         if (!res.ok) throw new Error(res.error);
         $('composer').close();
+        if (editing) return;
         $('composer-form').reset();
         for (const id of ['q-media', 'q-targets']) $(id).open = false;
         $('q-fields').replaceChildren();

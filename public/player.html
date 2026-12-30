@@ -38,8 +38,10 @@
                 <button id="audio-enable" type="button" class="btn primary" hidden>Ton einschalten</button>
                 <label>Lautstärke <input id="audio-volume" type="range" min="0" max="1" step="0.05" value="1"></label>
             </div>
+            <div id="solution-area"></div>
             <div id="answer-area" class="stack"></div>
             <p id="sent" class="sent" role="status"></p>
+            <section id="history" class="history stack" aria-label="Antworten dieser Runde"></section>
         </main>
     </div>
     <audio id="audio" preload="auto"></audio>

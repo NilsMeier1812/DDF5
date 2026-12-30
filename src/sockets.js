@@ -73,14 +73,12 @@ function attachSockets(io, { state, saver, media, auth }) {
         },
         close() { state.game.setOpen(false); changed(); },
         reopen() { state.game.setOpen(true); changed(); },
-        reveal({ results }) {
-            if (results) state.game.setOfflineResults(results);
-            state.game.reveal();
-            changed();
-        },
+        reveal() { state.game.reveal(); changed(); },
+        revealAnswers() { state.game.revealAnswers(); changed(); },
+        mark({ name, item, correct }) { state.game.setMark(name, { item, correct }); changed(); },
         revealSingle({ name }) { state.game.revealSingle(name); changed(); },
         display(options) { state.game.setDisplay(options); changed(); },
-        results({ results }) { state.game.setOfflineResults(results); changed(); },
+        placements({ placements }) { state.game.changePlacements(placements); changed(); },
         async finishRound() {
             if (!archiveRound()) throw new GameError('In dieser Runde gab es noch keine Frage.');
             audio = null;
