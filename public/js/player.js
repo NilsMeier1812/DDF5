@@ -1,5 +1,5 @@
 import {
-    $, h, cls, hasValue, store, updateHearts, formatAnswer, formatNumber, solutionBoard, answerCards, pastQuestion, tallyList, toast, timer, confirmDialog, connect, TYPE_LABELS,
+    $, h, cls, hasValue, store, updateHearts, formatAnswer, formatNumber, solutionBoard, answerCards, pastQuestion, tallyList, toast, timer, countdown, confirmDialog, connect, TYPE_LABELS,
 } from './common.js';
 import { sortable } from './sortable.js';
 
@@ -11,6 +11,7 @@ function nameFromUrl() {
 const { socket, request } = connect();
 const audio = $('audio');
 const showTime = timer($('timer'));
+const showCountdown = countdown($('countdown'));
 
 let username = nameFromUrl();
 let joined = false;
@@ -231,6 +232,7 @@ function render() {
     renderPlayers(players, round);
     syncAudio();
     showTime(round);
+    showCountdown(round);
     renderQuestion(view, round);
 
     // Eigener Bereich, damit die Lösung beim Setzen von Häkchen nicht neu aufleuchtet.

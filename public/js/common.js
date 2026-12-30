@@ -222,6 +222,24 @@ export function timer(el) {
     };
 }
 
+/** Zeigt die restliche Zeit eines Countdowns, die letzten zehn Sekunden in Rot. */
+export function countdown(el) {
+    let end = null;
+    const draw = () => {
+        if (end === null) return;
+        const seconds = Math.ceil(Math.max(0, end - performance.now()) / 1000);
+        const text = seconds === 1 ? 'Noch 1 Sekunde' : `Noch ${seconds} Sekunden`;
+        if (el.textContent !== text) el.textContent = text;
+        el.classList.toggle('urgent', seconds <= 10);
+    };
+    setInterval(draw, 200);
+    return ({ remaining }) => {
+        end = hasValue(remaining) ? performance.now() + remaining : null;
+        el.hidden = end === null;
+        draw();
+    };
+}
+
 export function toast(message, { bad = false, ms = 5000 } = {}) {
     let box = document.querySelector('.toasts');
     if (!box) {

@@ -120,9 +120,10 @@ async function createApp({ storage, gmPassword, archiveGameId, saverOptions }) {
 
     const server = http.createServer(app);
     const io = new Server(server, { maxHttpBufferSize: 1e5 });
-    attachSockets(io, { state, saver, media, auth });
+    const sockets = attachSockets(io, { state, saver, media, auth });
 
     async function close() {
+        sockets.stop();
         await new Promise((resolve) => { io.close(resolve); });
         await saver.flush();
         await media.destroy();

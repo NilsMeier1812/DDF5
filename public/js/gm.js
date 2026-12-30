@@ -1,11 +1,12 @@
 import {
-    $, h, cls, hasValue, store, hearts, solutionBoard, answerCards, pastQuestion, tallyList, toast, confirmDialog, timer, connect, TYPE_LABELS,
+    $, h, cls, hasValue, store, hearts, solutionBoard, answerCards, pastQuestion, tallyList, toast, confirmDialog, timer, countdown, connect, TYPE_LABELS,
 } from './common.js';
 
 const TOKEN_KEY = 'ddf5-gm-token';
 const { socket, request } = connect();
 const audio = $('audio');
 const showTime = timer($('timer'));
+const showCountdown = countdown($('countdown'));
 let state = null;
 
 const isPassive = (type) => ['WAITING', 'INFO', 'VIDEO_STREAM'].includes(type);
@@ -84,6 +85,7 @@ function render() {
     renderMedia(round);
     renderDisplay(round);
     showTime(round);
+    renderCountdown(round);
     renderPlayers(verified, pending, round);
 
     const eligible = players.filter((p) => p.canAnswer);
@@ -108,6 +110,15 @@ function renderControls(round) {
         type === 'OFFLINE_RESULTS' && button('Platzierungen ändern', editPlacements),
         type !== 'WAITING' && button('+ Erstellen', openComposer, running ? '' : 'primary'),
     ]);
+}
+
+function renderCountdown(round) {
+    const running = hasValue(round.remaining);
+    $('countdown-form').hidden = !round.answeringOpen;
+    $('countdown-stop').hidden = !running;
+    $('countdown-length').hidden = running;
+    $('countdown-start').hidden = running;
+    showCountdown(round);
 }
 
 function renderDisplay(round) {
@@ -221,6 +232,12 @@ function sendAudio() {
 for (const event of ['play', 'pause', 'seeked']) audio.addEventListener(event, sendAudio);
 
 // --- Aktionen ----------------------------------------------------------------
+
+$('countdown-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!$('countdown-start').hidden) act('countdown', { seconds: $('countdown-seconds').value });
+});
+$('countdown-stop').addEventListener('click', () => act('countdown'));
 
 $('finish-round').addEventListener('click', async () => {
     if (await confirmDialog({
