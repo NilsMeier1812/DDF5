@@ -51,18 +51,15 @@
                 <img id="image" class="q-image" alt="Bild zur Frage" hidden>
                 <audio id="audio" controls hidden></audio>
                 <a id="video" target="_blank" rel="noopener" hidden>Video auf YouTube öffnen</a>
+                <a id="link" target="_blank" rel="noopener noreferrer" hidden></a>
                 <div id="display" class="row"></div>
                 <div class="row"><span id="count" class="count"></span><span id="timer" class="timer" role="timer" aria-label="Zeit" hidden></span></div>
             </section>
+            <div id="solution-area"></div>
             <section id="results" class="stack"></section>
-            <form id="offline" class="stack" hidden>
-                <h2>Ergebnisse eintragen</h2>
-                <div id="offline-inputs" class="offline-grid"></div>
-                <div class="row"><button class="btn">Zwischenspeichern</button></div>
-            </form>
             <details id="history" hidden>
                 <summary>Bisherige Fragen dieser Runde</summary>
-                <dl id="history-list" class="past"></dl>
+                <div id="history-list" class="history stack"></div>
             </details>
         </main>
     </div>

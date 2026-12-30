@@ -88,20 +88,23 @@ test('Eine Frage von Start bis Archiv, mit Neustart dazwischen', async (t) => {
     const ctx = await setup(t);
     const gm = await ctx.gm();
     const anna = await ctx.player('Anna');
-    assert.equal((await gm.act('start', { question: { type: 'MC', question: 'F?', options: ['a', 'b'], correctAnswer: 'a' } })).ok, true);
+    assert.equal((await gm.act('start', { question: { type: 'MC', question: 'F?', options: ['a', 'b'], correctAnswer: ['a'] } })).ok, true);
     await until(() => anna.state?.round.type === 'MC');
     assert.equal(anna.state.round.correctAnswer, null);
-    assert.equal((await anna.ask('player:answer', { roundId: anna.state.round.id, answer: 'a' })).ok, true);
-    await until(() => gm.gm.players[0].answer === 'a');
+    assert.equal((await anna.ask('player:answer', { roundId: anna.state.round.id, answer: ['a'] })).ok, true);
+    await until(() => gm.gm.players[0].answer?.[0] === 'a');
     assert.equal((await gm.act('close')).ok, true);
-    assert.equal((await anna.ask('player:answer', { roundId: anna.state.round.id, answer: 'b' })).ok, false);
+    assert.equal((await anna.ask('player:answer', { roundId: anna.state.round.id, answer: ['b'] })).ok, false);
 
     const { token } = gm;
     await ctx.restart();
     const gm2 = await ctx.client();
     assert.equal((await gm2.ask('gm:login', { token })).ok, true);
-    assert.equal(ctx.app.state.game.players.get('Anna').answer, 'a');
+    assert.deepEqual(ctx.app.state.game.players.get('Anna').answer, ['a']);
+    assert.equal((await gm2.act('mark', { name: 'Anna', correct: true })).ok, false);
+    assert.equal((await gm2.act('revealAnswers')).ok, true);
     assert.equal((await gm2.act('reveal')).ok, true);
+    assert.equal((await gm2.act('mark', { name: 'Anna', correct: true })).ok, true);
     assert.equal((await gm2.act('finishRound')).ok, true);
     assert.equal((await gm2.act('finishRound')).ok, false);
     const { id } = ctx.app.state.game;
@@ -109,7 +112,8 @@ test('Eine Frage von Start bis Archiv, mit Neustart dazwischen', async (t) => {
     await ctx.restart();
     const archive = await ctx.storage.loadArchive(id);
     assert.equal(archive.rounds.length, 1);
-    assert.equal(archive.rounds[0].questions[0].answers.Anna, 'a');
+    assert.deepEqual(archive.rounds[0].questions[0].answers.Anna, ['a']);
+    assert.deepEqual(archive.rounds[0].questions[0].marks, { Anna: true });
 });
 
 test('Neues Spiel und Entfernen melden Spieler ab', async (t) => {
