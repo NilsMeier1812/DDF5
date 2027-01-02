@@ -6,6 +6,8 @@
  */
 
 const crypto = require('crypto');
+const { GameError, cleanText, cleanNumber } = require('./common');
+const { MINIGAMES, dropPlayer } = require('./minigames');
 
 const START_LIVES = 3;
 const MAX_LIVES = 5;
@@ -26,7 +28,8 @@ const PASSIVE_TYPES = ['INFO', 'VIDEO_STREAM'];
  * beim Voting stimmen alle ab, aber nur die Ausgewählten sind wählbar.
  */
 const TIEBREAK_TYPES = ['ESTIMATE', 'PLAYER_VOTE'];
-const TYPES = [...ANSWER_TYPES, ...PASSIVE_TYPES, 'OFFLINE_RESULTS'];
+const TYPES = [...ANSWER_TYPES, ...PASSIVE_TYPES, 'OFFLINE_RESULTS', ...Object.keys(MINIGAMES)];
+const MAX_UNDO = 20;
 
 const DEFAULT_QUESTIONS = {
     MC: 'Wähle aus:',
@@ -37,8 +40,6 @@ const DEFAULT_QUESTIONS = {
     OFFLINE_RESULTS: 'Ergebnisse',
     VIDEO_STREAM: 'Video',
 };
-
-class GameError extends Error {}
 
 const emptyRound = () => ({
     id: crypto.randomUUID(),
@@ -65,6 +66,7 @@ const emptyRound = () => ({
     revealed: false,
     revealedAnswers: [], // einzeln aufgedeckte Spieler, zuletzt aufgedeckte am Ende
     marks: {}, // Vom Gamemaster als richtig markiert: { Name: true } oder beim Aufzählen { Name: [Index, ...] }
+    mini: null, // Zustand eines Minispiels oder der Finalrunde
     startTime: null,
     endTime: null,
     deadline: null, // Ende des Countdowns, danach schließt die Abgabe
@@ -84,11 +86,6 @@ const hasValue = (v) => v !== null && v !== undefined && v !== '';
 // Firestore reserviert Schlüssel der Form __x__ (das schließt __proto__ mit ein).
 const isReservedKey = (s) => /^__.*__$/.test(s);
 
-function cleanText(value, max) {
-    if (typeof value !== 'string' && typeof value !== 'number') return '';
-    return String(value).trim().slice(0, max);
-}
-
 function cleanName(value) {
     if (typeof value !== 'string') throw new GameError('Bitte gib einen Namen ein.');
     const name = value.replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/g, ' ').trim();
@@ -96,13 +93,6 @@ function cleanName(value) {
     if (name.length > LIMITS.name) throw new GameError(`Der Name darf höchstens ${LIMITS.name} Zeichen haben.`);
     if (isReservedKey(name) || /[/\\]/.test(name)) throw new GameError('Dieser Name ist nicht erlaubt.');
     return name;
-}
-
-function cleanNumber(value) {
-    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-    if (typeof value !== 'string' || !value.trim()) return null;
-    const n = Number(value.trim().replace(',', '.'));
-    return Number.isFinite(n) ? n : null;
 }
 
 /** Erkennt alle üblichen YouTube-Links (watch, share, live, shorts, embed) und liefert die Video-ID. */
@@ -234,6 +224,7 @@ class Game {
         this.round.powerVoter = this.round.powerVoter.filter((n) => n !== name);
         this.round.revealedAnswers = this.round.revealedAnswers.filter((n) => n !== name);
         delete this.round.marks[name];
+        if (this.round.mini) dropPlayer(this.round.mini, name);
     }
 
     verify(name, code) {
@@ -258,6 +249,7 @@ class Game {
     // --- Fragen ------------------------------------------------------------
 
     isTargeted(name) {
+        if (this.round.mini) return this.round.mini.participants.includes(name);
         return this.round.type === 'PLAYER_VOTE' || !this.round.targetPlayers.length || this.round.targetPlayers.includes(name);
     }
 
@@ -282,6 +274,12 @@ class Game {
 
         const round = emptyRound();
         round.type = type;
+        if (Object.hasOwn(MINIGAMES, type)) {
+            const names = [...this.players].filter(([, p]) => p.isVerified && p.lives > 0).map(([name]) => name);
+            round.mini = { ...MINIGAMES[type].create(input, names), rev: 0, undo: [] };
+            round.question = MINIGAMES[type].question(round.mini);
+            return round;
+        }
         round.question = cleanText(input.question, LIMITS.question);
         round.image = input.image || null;
         round.audio = input.audio || null;
@@ -380,10 +378,47 @@ class Game {
         const p = this.players.get(name);
         p.answer = value;
         p.hasAnswered = true;
+        if (this.round.mini) this.round.mini.steps.at(-1).answers[name] = value;
+    }
+
+    /**
+     * Aktion des Gamemasters in einem Minispiel.
+     * rev ist der Stand, den er beim Klicken gesehen hat: Ein Doppelklick zählt so nur einmal.
+     */
+    miniAction({ action, rev, ...data }) {
+        const { round } = this;
+        if (!round.mini) throw new GameError('Gerade läuft kein Minispiel.');
+        const game = MINIGAMES[round.type];
+        if (rev !== undefined && rev !== round.mini.rev) return;
+        const { undo, ...before } = round.mini;
+        let outcome = null;
+        if (action === 'undo') {
+            if (!undo.length) throw new GameError('Es gibt nichts zum Zurücknehmen.');
+            round.mini = { ...JSON.parse(undo.at(-1)), undo: undo.slice(0, -1) };
+        } else {
+            if (!Object.hasOwn(game.actions, action)) throw new GameError('Unbekannte Aktion.');
+            const next = structuredClone(before);
+            outcome = game.actions[action](next, data);
+            round.mini = { ...next, undo: game.undoable ? [...undo, JSON.stringify(before)].slice(-MAX_UNDO) : [] };
+        }
+        round.mini.rev = before.rev + 1;
+        round.question = game.question(round.mini);
+        if (outcome === 'step') {
+            // Mit neuer Kennung, damit keine verspätete Antwort bei der nächsten Frage landet.
+            Object.assign(round, { id: crypto.randomUUID(), startTime: Date.now(), endTime: null, deadline: null, answeringOpen: true });
+            for (const p of this.players.values()) this.clearAnswer(p);
+        } else if (outcome === 'close') this.closeAnswers();
+    }
+
+    closeAnswers() {
+        this.round.answeringOpen = false;
+        this.round.deadline = null;
+        this.round.endTime ??= Date.now();
     }
 
     checkAnswer(name, answer) {
         const { round } = this;
+        if (round.mini) return MINIGAMES[round.type].checkAnswer(round.mini, answer);
         const invalid = new GameError('Diese Antwort ist ungültig.');
         switch (round.type) {
             case 'MC':
@@ -462,13 +497,17 @@ class Game {
     }
 
     requireQuestion() {
-        if (this.round.type === 'WAITING' || PASSIVE_TYPES.includes(this.round.type)) {
+        if (this.round.type === 'WAITING' || this.round.mini || PASSIVE_TYPES.includes(this.round.type)) {
             throw new GameError('Es läuft keine Frage.');
         }
     }
 
     setOpen(open) {
-        this.requireQuestion();
+        const { mini } = this.round;
+        if (mini) {
+            const step = mini.phase === 'play' && mini.steps?.at(-1);
+            if (!step || (open && step.shown)) throw new GameError('Gerade gibt es keine Abgabe.');
+        } else this.requireQuestion();
         if (open && (this.round.revealed || this.round.type === 'OFFLINE_RESULTS')) {
             throw new GameError('Diese Frage lässt sich nicht wieder öffnen.');
         }
@@ -497,9 +536,7 @@ class Game {
 
     reveal() {
         this.requireQuestion();
-        this.round.answeringOpen = false;
-        this.round.deadline = null;
-        this.round.endTime ??= Date.now();
+        this.closeAnswers();
         this.round.revealed = true;
         this.round.textRevealed = true;
     }
@@ -551,6 +588,13 @@ class Game {
     archiveQuestion() {
         const { round } = this;
         if (round.type === 'WAITING' || PASSIVE_TYPES.includes(round.type)) return;
+        if (round.mini) {
+            this.history.push({
+                question: MINIGAMES[round.type].title, type: round.type, correctAnswer: null, answers: {}, revealed: true,
+                result: MINIGAMES[round.type].result(round.mini),
+            });
+            return;
+        }
         const answers = {};
         for (const [name, p] of this.players) {
             if (p.hasAnswered && hasValue(p.answer)) answers[name] = p.answer;
@@ -632,6 +676,7 @@ class Game {
                 revealedAnswers: round.revealedAnswers,
                 elapsed: round.startTime ? Math.max(0, (round.endTime ?? Date.now()) - round.startTime) : null,
                 remaining: this.remaining(),
+                mini: round.mini && MINIGAMES[round.type].view(round.mini),
                 correctAnswer: shown ? round.correctAnswer : null,
                 marks: shown ? round.marks : {},
                 tally: anyShown && isVote ? this.tally() : null,
@@ -645,11 +690,17 @@ class Game {
                 answer: !isVote && this.isAnswerShown(name) ? p.answer : null,
             })),
             history: this.history.filter((q) => q.type !== 'PLAYER_VOTE')
-                .map(({ question, type, answers, correctAnswer, marks = {}, answerCount = null, revealed = false }) => ({
+                .map(({ question, type, answers, correctAnswer, marks = {}, answerCount = null, revealed = false, result = null }) => ({
                     // Was nie aufgelöst wurde, bleibt auch beim Voting geheim.
-                    question, type, answers, marks, answerCount, correctAnswer: revealed ? correctAnswer : null,
+                    question, type, answers, marks, answerCount, result, correctAnswer: revealed ? correctAnswer : null,
                 })),
         };
+    }
+
+    miniGmView() {
+        if (!this.round.mini) return null;
+        const { undo, ...mini } = this.round.mini;
+        return { ...mini, ...MINIGAMES[this.round.type].gmView(mini), canUndo: undo.length > 0 };
     }
 
     gmView(connected = new Set()) {
@@ -665,6 +716,7 @@ class Game {
             textRevealed: this.round.textRevealed,
             correctAnswer: this.round.correctAnswer,
             powerVoter: this.round.powerVoter,
+            mini: this.miniGmView(),
         };
         view.players = [...this.players].map(([name, p]) => ({
             name, ...p, connected: connected.has(name), canAnswer: this.canAnswer(name),

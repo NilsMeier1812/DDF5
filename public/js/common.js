@@ -27,7 +27,24 @@ export const TYPE_LABELS = {
     VIDEO_STREAM: 'Video',
     PLAYER_VOTE: 'Abstimmung',
     OFFLINE_RESULTS: 'Externe Ergebnisse',
+    ASSOCIATION: 'Minispiel',
+    WHO_WOULD: 'Minispiel',
+    TOP_ANSWERS: 'Minispiel',
+    SORTING: 'Minispiel',
+    FINALE: 'Finale',
 };
+
+export const button = (label, onclick, kind) => h('button', { type: 'button', class: cls('btn', kind), onclick }, label);
+
+/** Ersetzt den Inhalt nur bei Änderungen, damit Fokus und Animationen erhalten bleiben. */
+export function update(el, data, build) {
+    const key = JSON.stringify(data);
+    if (el.dataset.key === key) return;
+    el.dataset.key = key;
+    const focused = el.contains(document.activeElement) && document.activeElement.dataset.focus;
+    el.replaceChildren(...[build()].flat(3).filter(Boolean));
+    if (focused) [...el.querySelectorAll('[data-focus]')].find((e) => e.dataset.focus === focused)?.focus();
+}
 
 /** Speicher kann im privaten Modus gesperrt sein. */
 export const store = {
@@ -186,8 +203,17 @@ export function answerCards(entries, {
     }));
 }
 
+/** Endstand eines Minispiels: [{ place, name, members, value }], place darf fehlen. */
+export function resultList(rows) {
+    return h('ul', { class: 'ranking' }, rows.map(({ place, name, members, value }) => h('li', { class: place === 1 && 'first' },
+        place && h('span', { class: 'place', 'aria-label': `Platz ${place}` }, `${place}.`),
+        h('div', {}, h('strong', {}, name), members.length > 0 && h('small', {}, members.join(', '))),
+        value && h('span', { class: 'value' }, value))));
+}
+
 /** Lösung und Antworten einer Frage aus dem Verlauf oder Archiv. */
 export function pastQuestion(q, heading) {
+    if (q.result) return h('div', { class: 'past-question' }, resultList(q.result));
     const entries = Object.entries(q.answers || {}).map(([name, answer]) => ({ name, answer }));
     return h('div', { class: 'past-question' }, solutionBoard(q.correctAnswer, q.type),
         answerCards(entries, { type: q.type, solution: q.correctAnswer, marks: q.marks, total: q.answerCount, heading }));

@@ -3,6 +3,7 @@ import {
 } from './common.js';
 import { sortable } from './sortable.js';
 import { followVideo } from './youtube.js';
+import { miniInputs, miniViews } from './mini/player.js';
 
 function nameFromUrl() {
     const part = window.location.pathname.replace(/\/+$/, '').split('/').pop();
@@ -203,6 +204,7 @@ const votable = (round, players) => players.filter((p) => p.lives > 0
 
 function viewName({ round, you }) {
     if (round.type === 'WAITING') return 'waiting';
+    if (round.mini) return round.answeringOpen && you.canAnswer ? 'answer' : 'mini';
     if (round.type === 'INFO' || round.type === 'VIDEO_STREAM') return round.hidden ? 'waiting' : 'info';
     if (round.revealed || round.revealedAnswers.length) return 'results';
     if (you.lives <= 0) return 'out';
@@ -217,7 +219,8 @@ const views = {
     waiting: () => null,
     info: () => null,
     blocked: () => notice('Die Eingabe ist noch gesperrt', 'Gleich darfst du antworten.'),
-    answer: (s) => inputs[s.round.type](s),
+    answer: (s) => (s.round.mini ? miniInputs[s.round.type](s, send, submitButton) : inputs[s.round.type](s)),
+    mini: (s) => miniViews[s.round.type](s),
     closed: ({ you, round }) => notice('Die Abgabe ist beendet', you.hasAnswered ? `Deine Antwort: ${formatAnswer(you.answer, round.type)}` : 'Du hast nicht geantwortet.'),
     spectator: () => notice('Du schaust diesmal zu', 'Beim Stechen sind nur andere Kandidaten dran.'),
     out: () => notice('Du bist ausgeschieden', 'Du hast keine Leben mehr und schaust ab jetzt zu.', 'out'),
@@ -249,7 +252,7 @@ function render() {
     // Eingaben nur neu aufbauen, wenn sich etwas Sichtbares ändert, damit nichts Getipptes verloren geht.
     const extra = view === 'answer' && round.type === 'PLAYER_VOTE' ? votable(round, players).map((p) => p.name)
         : view === 'results' ? [round.revealed, round.marks, round.tally, players.map((p) => [p.name, p.answer])]
-            : view === 'closed' ? you.answer : null;
+            : view === 'closed' ? you.answer : view === 'mini' ? round.mini : null;
     updateArea('answer-area', [round.id, view, extra], () => views[view](state));
 
     const answered = view === 'answer' && you.hasAnswered;
@@ -261,8 +264,8 @@ function render() {
     }
 }
 
-const mayAnswer = (round, p) => p.lives > 0
-    && (round.type === 'PLAYER_VOTE' || !round.targetPlayers.length || round.targetPlayers.includes(p.name));
+const mayAnswer = (round, p) => p.lives > 0 && (round.mini ? round.mini.participants.includes(p.name)
+    : round.type === 'PLAYER_VOTE' || !round.targetPlayers.length || round.targetPlayers.includes(p.name));
 
 const historyEntry = (q) => h('details', {},
     h('summary', {}, h('strong', {}, q.question), h('span', { class: 'muted' }, TYPE_LABELS[q.type])), pastQuestion(q, 'h3'));
@@ -274,7 +277,7 @@ function updateArea(id, data, build) {
     const key = JSON.stringify(data);
     if (shownAreas[id] === key) return;
     shownAreas[id] = key;
-    $(id).replaceChildren(...[build()].flat(2).filter(Boolean));
+    $(id).replaceChildren(...[build()].flat(3).filter(Boolean));
 }
 
 /** Getrennt vom Antwortbereich, damit ein aufgedecktes Bild keine Eingaben verwirft und ein Video nicht neu startet. */
@@ -319,7 +322,7 @@ function renderPlayers(players, round) {
         const asked = round.answeringOpen && mayAnswer(round, p);
         el.className = cls('person', p.name === username && 'me', asked && (answered ? 'answered' : 'missing'), p.lives <= 0 && 'out', !p.connected && 'away');
         updateHearts(el.children[1], p.lives);
-        el.children[2].textContent = p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered ? 'Hat geantwortet' : '';
+        el.children[2].textContent = p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered && (!round.mini || round.answeringOpen) ? 'Hat geantwortet' : '';
     }
 }
 

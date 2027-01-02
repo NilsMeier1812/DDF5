@@ -63,6 +63,8 @@
                     <button id="countdown-start" class="btn">Countdown starten</button>
                 </form>
             </section>
+            <section id="mini-controls" class="stack" hidden></section>
+            <section id="mini-board" class="stack mini" hidden></section>
             <div id="solution-area"></div>
             <section id="results" class="stack"></section>
             <details id="history" hidden>
@@ -107,6 +109,7 @@
             </details>
             <p id="composer-error" class="error" role="alert"></p>
             <div class="actions">
+                <button type="button" id="composer-clear" class="btn" hidden>Alles leeren</button>
                 <button type="button" id="composer-back" class="btn">Zurück</button>
                 <button type="button" id="composer-cancel" class="btn">Abbrechen</button>
                 <button class="btn primary" id="composer-start">Starten</button>

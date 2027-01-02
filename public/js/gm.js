@@ -1,7 +1,10 @@
 import {
-    $, h, cls, hasValue, store, hearts, solutionBoard, answerCards, pastQuestion, tallyList, toast, confirmDialog, timer, countdown, connect, TYPE_LABELS,
+    $, h, cls, button, update, hasValue, store, hearts, solutionBoard, answerCards, pastQuestion, tallyList, toast, confirmDialog, timer, countdown, connect, TYPE_LABELS,
 } from './common.js';
 import { leadVideo } from './youtube.js';
+import { rowList, removeRow, textInput, labelled } from './fields.js';
+import { miniForms } from './mini/forms.js';
+import { renderMini } from './mini/gm.js';
 
 const TOKEN_KEY = 'ddf5-gm-token';
 const { socket, request } = connect();
@@ -55,17 +58,6 @@ socket.on('gm:state', (next) => { state = next; render(); });
 
 // --- Darstellung -------------------------------------------------------------
 
-const button = (label, onclick, kind) => h('button', { type: 'button', class: cls('btn', kind), onclick }, label);
-
-/** Ersetzt den Inhalt nur bei Änderungen, damit Fokus und Animationen erhalten bleiben. */
-function update(el, data, build) {
-    const key = JSON.stringify(data);
-    if (el.dataset.key === key) return;
-    el.dataset.key = key;
-    const focused = el.contains(document.activeElement) && document.activeElement.dataset.focus;
-    el.replaceChildren(...[build()].flat().filter(Boolean));
-    if (focused) [...el.querySelectorAll('[data-focus]')].find((e) => e.dataset.focus === focused)?.focus();
-}
 
 function render() {
     const { round, players } = state;
@@ -93,23 +85,27 @@ function render() {
 
     const eligible = players.filter((p) => p.canAnswer);
     const answered = eligible.filter((p) => p.hasAnswered).length;
-    $('count').textContent = isPassive(round.type) || round.revealed || round.type === 'OFFLINE_RESULTS' ? '' : `${answered} von ${eligible.length} haben geantwortet`;
+    const noAnswers = round.mini ? round.mini.phase !== 'play' || !round.mini.steps?.length : isPassive(round.type);
+    $('count').textContent = noAnswers || round.revealed || round.type === 'OFFLINE_RESULTS' ? '' : `${answered} von ${eligible.length} haben geantwortet`;
 
+    renderMini($('mini-controls'), $('mini-board'), round, (data) => act('mini', data));
     renderResults(round, verified);
     renderHistory();
 }
 
 function renderControls(round) {
     const { type, answeringOpen, revealed, revealedAnswers } = round;
-    const running = !isPassive(type) && !revealed;
+    const { mini } = round;
+    const step = mini?.phase === 'play' && mini.steps?.at(-1);
+    const running = mini ? Boolean(step && !step.shown) : !isPassive(type) && !revealed;
     // Beim Voting gibt es keine Lösung, dort deckt schon „Auflösen“ alles auf.
-    const canShowAll = running && !answeringOpen && type !== 'PLAYER_VOTE'
+    const canShowAll = running && !mini && !answeringOpen && type !== 'PLAYER_VOTE'
         && state.players.some((p) => p.hasAnswered && !revealedAnswers.includes(p.name));
-    update($('controls'), [type, answeringOpen, revealed, canShowAll], () => [
-        running && answeringOpen && button('Abgabe schließen', () => act('close'), 'primary'),
+    update($('controls'), [type, answeringOpen, revealed, canShowAll, running], () => [
+        running && answeringOpen && button('Abgabe schließen', () => act('close'), !mini && 'primary'),
         running && !answeringOpen && button('Abgabe wieder öffnen', () => act('reopen')),
         canShowAll && button('Alle Antworten aufdecken', () => act('revealAnswers')),
-        running && !answeringOpen && button('Auflösen', () => act('reveal'), 'primary'),
+        running && !answeringOpen && !mini && button('Auflösen', () => act('reveal'), 'primary'),
         type === 'OFFLINE_RESULTS' && button('Platzierungen ändern', editPlacements),
         type !== 'WAITING' && button('+ Erstellen', openComposer, running ? '' : 'primary'),
     ]);
@@ -132,7 +128,7 @@ function renderDisplay(round) {
         hidden && h('span', { class: 'muted' }, 'Die Kandidaten sehen gerade den Wartebildschirm.'),
         image && button(imageRevealed ? 'Bild verbergen' : 'Bild zeigen', () => act('display', { image: !imageRevealed }), !imageRevealed && 'primary'),
         (image || !textRevealed) && button(textRevealed ? 'Text verbergen' : 'Text zeigen', () => act('display', { text: !textRevealed })),
-        answeringOpen && button(isInputBlocked ? 'Eingabe freigeben' : 'Eingabe sperren', () => act('display', { blocked: !isInputBlocked })),
+        answeringOpen && !round.mini && button(isInputBlocked ? 'Eingabe freigeben' : 'Eingabe sperren', () => act('display', { blocked: !isInputBlocked })),
     ]);
 }
 
@@ -149,7 +145,7 @@ function renderPlayers(verified, pending, round) {
             h('div', { class: 'stepper' },
                 lifeButton(p.name, -1, p.lives <= 0), hearts(p.lives), lifeButton(p.name, 1, p.lives >= 5)),
             removeButton(p.name),
-            h('small', {}, p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered(p) ? 'Hat geantwortet' : '')))
+            h('small', {}, p.lives <= 0 ? 'Ausgeschieden' : !p.connected ? 'Nicht verbunden' : answered(p) && (!round.mini || round.answeringOpen) ? 'Hat geantwortet' : '')))
         : h('li', { class: 'muted' }, 'Noch niemand dabei. Schick den Einladungslink herum.')));
 }
 
@@ -174,7 +170,7 @@ function renderResults(round, players) {
     const box = $('results');
     const solution = round.revealed ? round.correctAnswer : null;
     update($('solution-area'), [round.id, solution], () => solutionBoard(solution, round.type));
-    if (isPassive(round.type)) {
+    if (isPassive(round.type) || round.mini) {
         update(box, null, () => null);
         return;
     }
@@ -309,26 +305,6 @@ $('add-form').addEventListener('submit', async (event) => {
 
 // --- Frage zusammenstellen ---------------------------------------------------
 
-const removeRow = (row, list, min) => h('button', {
-    type: 'button', class: 'btn icon', 'aria-label': 'Eintrag entfernen',
-    onclick: () => (list.children.length > min ? row().remove() : toast(`Mindestens ${min} Einträge sind nötig.`, { bad: true })),
-}, '×');
-
-function rowList(legend, count, buildRow, addLabel, max = 12) {
-    const list = h('div', { class: 'option-list' });
-    const add = () => { const row = buildRow(list); list.append(row); return row; };
-    for (let i = 0; i < count; i++) add();
-    const addMore = () => {
-        if (list.children.length >= max) toast(`Mehr als ${max} Einträge gehen nicht.`, { bad: true });
-        else add().querySelector('input').focus();
-    };
-    list.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input:not([type=checkbox])')) addMore(); });
-    return h('fieldset', {}, h('legend', {}, legend), list, h('div', {}, button(addLabel, addMore)));
-}
-
-const textInput = (label, props = {}) => h('input', { 'aria-label': label, placeholder: label, maxlength: 200, autocomplete: 'off', ...props });
-const labelled = (label, props) => h('label', { class: 'field' }, label, h('input', { autocomplete: 'off', ...props }));
-
 const fields = {
     MC: () => rowList('Antworten, auch mehrere dürfen richtig sein', 4, (list) => {
         const row = h('div', { class: 'option-row' }, textInput('Antwort', { 'data-option': true }),
@@ -370,6 +346,8 @@ const groups = {
     question: { title: 'Frage stellen', types: ['TEXT', 'SEQUENCE', 'LIST', 'ESTIMATE', 'MATCHING', 'MC'] },
     vote: { title: 'Voting', types: ['PLAYER_VOTE'] },
     other: { title: 'Sonstiges', types: ['INFO', 'VIDEO_STREAM', 'OFFLINE_RESULTS'] },
+    mini: { title: 'Minispiele', types: ['ASSOCIATION', 'WHO_WOULD', 'TOP_ANSWERS', 'SORTING'] },
+    final: { title: 'Finalrunde', types: ['FINALE'] },
 };
 const formats = {
     TEXT: ['Textantwort', 'Freie Antwort eintippen'],
@@ -382,6 +360,11 @@ const formats = {
     INFO: ['Infos und Regeln', 'Text, Bild oder Link für alle zeigen'],
     VIDEO_STREAM: ['YouTube-Video', 'Video bei allen abspielen'],
     OFFLINE_RESULTS: ['Ergebnisse eintragen', 'Platzierungen aus einem Spiel außerhalb der Seite'],
+    ASSOCIATION: ['Assoziationsspiel', 'Teams müssen ohne Absprache dasselbe schreiben'],
+    WHO_WOULD: ['Wer würde ...', 'Ja oder Nein, und wie viele sagen Ja?'],
+    TOP_ANSWERS: ['Welche Antwort war am häufigsten?', 'Teams suchen die fünf häufigsten Antworten von 100 Leuten'],
+    SORTING: ['Einordnen', 'Reihum Begriffe an die richtige Stelle setzen'],
+    FINALE: ['Finalrunde', ''],
 };
 const targetHints = {
     ESTIMATE: 'Wähle zwei Kandidaten, die gegeneinander schätzen. Ohne Auswahl schätzen alle.',
@@ -415,11 +398,15 @@ function pickFormat(group) {
 
 function compose(type, onBack) {
     // Wer zurückgeht und dasselbe Format wählt, behält seine Eingaben.
-    if (type !== composeType || type === 'OFFLINE_RESULTS' || !$('q-fields').hasChildNodes()) $('q-fields').replaceChildren(...[fields[type]()].filter(Boolean));
+    miniForm = miniForms[type] ? openMiniForm(type) : null;
+    if (miniForm) $('q-fields').replaceChildren(...miniForm.el);
+    else if (type !== composeType || type === 'OFFLINE_RESULTS' || !$('q-fields').hasChildNodes()) $('q-fields').replaceChildren(...[fields[type]()].filter(Boolean));
     composeType = type;
     if (type === 'PLAYER_VOTE') $('q-text').value ||= VOTE_TEXT;
     else if ($('q-text').value === VOTE_TEXT) $('q-text').value = '';
-    for (const el of [$('q-text').closest('.field'), $('q-media'), $('composer-back')]) el.hidden = editing;
+    for (const el of [$('q-text').closest('.field'), $('q-media')]) el.hidden = editing || Boolean(miniForm);
+    $('composer-back').hidden = editing;
+    $('composer-clear').hidden = !miniForm;
     $('composer-start').textContent = editing ? 'Speichern' : 'Starten';
     $('picker').hidden = true;
     $('composer-form').hidden = false;
@@ -431,8 +418,29 @@ function compose(type, onBack) {
     $('power-voters').hidden = type !== 'PLAYER_VOTE' || !anyone;
     $('q-targets').hidden = !targetHints[type] || !anyone;
     $('target-hint').textContent = targetHints[type] || '';
-    (editing ? $('q-fields').querySelector('input') : $('q-text')).focus();
+    (editing || miniForm ? $('q-fields').querySelector('input, select, textarea') : $('q-text')).focus();
 }
+
+let miniForm = null; // Formular des gewählten Minispiels: { type, el, read }
+const draftKey = (type) => `ddf5-draft-${type}`;
+
+/** Minispiele haben viel Text. Der Entwurf bleibt deshalb auch nach dem Neuladen der Seite erhalten. */
+function openMiniForm(type) {
+    let draft = {};
+    try { draft = JSON.parse(store.get('localStorage', draftKey(type))) || {}; } catch { /* dann eben leer */ }
+    const names = state.players.filter((p) => p.isVerified && p.lives > 0).map((p) => p.name);
+    return { type, ...miniForms[type](names, draft) };
+}
+
+const saveDraft = () => { if (miniForm) store.set('localStorage', draftKey(miniForm.type), JSON.stringify(miniForm.read())); };
+$('composer').addEventListener('input', saveDraft);
+$('q-fields').addEventListener('click', () => setTimeout(saveDraft));
+$('composer-clear').addEventListener('click', async () => {
+    const { type } = miniForm;
+    if (!(await confirmDialog({ title: 'Alles leeren?', text: 'Deine Eingaben für dieses Spiel gehen dabei verloren.', action: 'Leeren', danger: true }))) return;
+    store.remove('localStorage', draftKey(type));
+    compose(type, $('composer-back').onclick);
+});
 
 function editPlacements() {
     editing = true;
@@ -475,6 +483,7 @@ const placements = () => Object.fromEntries([...$('q-fields').querySelectorAll('
 
 function readQuestion() {
     const type = composeType;
+    if (miniForm) return { type, ...miniForm.read() };
     const question = { type, question: value('q-text') };
     if (targetHints[type]) question.targetPlayers = selected('target-list');
     const texts = (selector) => [...$('q-fields').querySelectorAll(selector)].map((i) => i.value.trim());
@@ -514,7 +523,7 @@ $('composer-form').addEventListener('submit', async (event) => {
             res = await request('gm:action', { type: 'placements', placements: placements() });
         } else {
             const question = readQuestion();
-            [question.image, question.audio] = [await mediaRef('image'), await mediaRef('audio')];
+            if (!miniForm) [question.image, question.audio] = [await mediaRef('image'), await mediaRef('audio')];
             res = await request('gm:action', { type: 'start', question });
         }
         if (!res.ok) throw new Error(res.error);
