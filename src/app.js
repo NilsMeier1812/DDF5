@@ -126,7 +126,10 @@ async function createApp({ storage, gmPassword, archiveGameId, saverOptions }) {
 
     async function close() {
         sockets.stop();
-        await new Promise((resolve) => { io.close(resolve); });
+        // Eine hängende Verbindung darf das Speichern nicht aufhalten.
+        const closed = new Promise((resolve) => { io.close(resolve); });
+        server.closeAllConnections();
+        await Promise.race([closed, new Promise((resolve) => { setTimeout(resolve, 1000); })]);
         await saver.flush();
         await media.destroy();
     }
