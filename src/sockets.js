@@ -103,6 +103,7 @@ function attachSockets(io, { state, saver, media, auth }) {
         },
         close() { state.game.setOpen(false); changed(); },
         reopen() { state.game.setOpen(true); changed(); },
+        mini(data) { state.game.miniAction(data); changed(); },
         countdown({ seconds = null }) { state.game.setCountdown(seconds); changed(); },
         reveal() { state.game.reveal(); changed(); },
         revealAnswers() { state.game.revealAnswers(); changed(); },
